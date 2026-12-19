@@ -628,26 +628,47 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
 
             if (reader.ValueTextEquals("tid"u8))
             {
-               reader.Read();
+               if (!reader.Read())
+               {
+                  return false;
+               }
 
                if (reader.TokenType == JsonTokenType.String)
                {
                   tokenId = reader.GetString();
                }
+               else
+               {
+                  reader.Skip();
+               }
             }
             else if (reader.ValueTextEquals("exp"u8))
             {
-               reader.Read();
+               if (!reader.Read())
+               {
+                  return false;
+               }
 
-               if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var parsedExp))
+               if (reader.TokenType == JsonTokenType.Number
+                  && reader.TryGetInt64(out var parsedExp)
+                  && parsedExp >= DateTimeOffset.MinValue.ToUnixTimeSeconds()
+                  && parsedExp <= DateTimeOffset.MaxValue.ToUnixTimeSeconds())
                {
                   expiresAtUnix = parsedExp;
                   foundExp = true;
                }
+               else
+               {
+                  reader.Skip();
+               }
             }
             else
             {
-               reader.Read();
+               if (!reader.Read())
+               {
+                  return false;
+               }
+
                reader.Skip();
             }
          }

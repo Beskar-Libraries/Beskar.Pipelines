@@ -39,6 +39,11 @@ public static class PipelineHttpExtensions
          ArgumentNullException.ThrowIfNull(http);
          ArgumentNullException.ThrowIfNull(jsonTypeInfo);
 
+         if (http.Response.HasStarted)
+         {
+            return;
+         }
+
          if (result.IsSuccess)
          {
             http.Response.StatusCode = successStatusCode;
@@ -58,6 +63,11 @@ public static class PipelineHttpExtensions
       {
          ArgumentNullException.ThrowIfNull(http);
 
+         if (http.Response.HasStarted)
+         {
+            return Task.CompletedTask;
+         }
+
          if (result.IsSuccess)
          {
             http.Response.StatusCode = successStatusCode;
@@ -71,6 +81,11 @@ public static class PipelineHttpExtensions
       public async Task WritePipelineErrorAsync(PipelineError error, CancellationToken ct = default)
       {
          ArgumentNullException.ThrowIfNull(http);
+
+         if (http.Response.HasStarted)
+         {
+            return;
+         }
 
          var status = MapStatusCode(error.Kind);
          var correlationId = http.Response.Headers.TryGetValue("X-Correlation-Id", out var corr) && corr.Count > 0
@@ -111,11 +126,18 @@ public static class PipelineHttpExtensions
          ArgumentNullException.ThrowIfNull(stream);
          ArgumentNullException.ThrowIfNull(jsonTypeInfo);
 
+         var normalizedEventName = string.IsNullOrWhiteSpace(eventName) ? "message" : eventName;
+
+         if (normalizedEventName.AsSpan().IndexOfAny('\r', '\n') >= 0)
+         {
+            throw new ArgumentException("SSE event name cannot contain carriage return or newline characters.", nameof(eventName));
+         }
+
          http.Response.StatusCode = StatusCodes.Status200OK;
          http.Response.ContentType = "text/event-stream; charset=utf-8";
          http.Response.Headers.CacheControl = "no-cache";
 
-         var eventNameBytes = Encoding.UTF8.GetBytes(string.IsNullOrWhiteSpace(eventName) ? "message" : eventName);
+         var eventNameBytes = Encoding.UTF8.GetBytes(normalizedEventName);
          var writer = http.Response.BodyWriter;
          using var jsonWriter = new Utf8JsonWriter(writer);
 

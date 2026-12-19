@@ -4,5 +4,8 @@ namespace Beskar.Pipelines.AspNetCore.Tests.Fixtures;
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(BindAllParamsResponse))]
+[JsonSerializable(typeof(MixedPostOrderCommand))]
+[JsonSerializable(typeof(MixedPostOrderResponse))]
 [JsonSerializable(typeof(int))]
+[JsonSerializable(typeof(long))]
 public sealed partial class AspNetJsonContext : JsonSerializerContext;

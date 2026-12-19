@@ -25,6 +25,7 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
    private readonly TimeProvider _timeProvider;
    private readonly ITokenRevocationStore? _revocationStore;
    private readonly VerifiedTokenCache? _tokenCache;
+   private readonly Lock _keyLock = new();
    private int _disposed;
 
    /// <summary>Initializes a new <see cref="HmacSessionAuthenticator"/> with primary and optional rotated verification keys.</summary>
@@ -87,7 +88,12 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       Encoding.UTF8.GetBytes(payloadText, payloadSpan);
 
       Span<byte> mac = stackalloc byte[MacLength];
-      HMACSHA256.HashData(_primaryKey, payloadSpan, mac);
+
+      lock (_keyLock)
+      {
+         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+         HMACSHA256.HashData(_primaryKey, payloadSpan, mac);
+      }
 
       var encodedPayloadLen = Base64Url.GetEncodedLength(payloadByteCount);
       var encodedMacLen = Base64Url.GetEncodedLength(MacLength);
@@ -239,8 +245,21 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       var roles = SplitEscapedCsv(rolesSpan);
       var scopes = SplitEscapedCsv(scopesSpan);
 
+      if (Volatile.Read(ref _disposed) != 0)
+      {
+         return false;
+      }
+
       principal = new PipelinePrincipal(userId, displayName, tenantId, roles, scopes, expiresAt, tokenId);
       _tokenCache?.Set(token, principal, _timeProvider.GetUtcNow());
+
+      if (Volatile.Read(ref _disposed) != 0)
+      {
+         _tokenCache?.Remove(token);
+         principal = null;
+         return false;
+      }
+
       return true;
    }
 
@@ -252,12 +271,15 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
          return;
       }
 
-      _tokenCache?.Clear();
-
-      for (var i = 0; i < _verificationKeys.Length; i++)
+      lock (_keyLock)
       {
-         CryptographicOperations.ZeroMemory(_verificationKeys[i]);
+         for (var i = 0; i < _verificationKeys.Length; i++)
+         {
+            CryptographicOperations.ZeroMemory(_verificationKeys[i]);
+         }
       }
+
+      _tokenCache?.Clear();
    }
 
    private bool VerifySignatureConstantTime(ReadOnlySpan<byte> payloadBytes, ReadOnlySpan<byte> candidateMac)
@@ -266,17 +288,25 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
 
       try
       {
-         for (var i = 0; i < _verificationKeys.Length; i++)
+         lock (_keyLock)
          {
-            HMACSHA256.HashData(_verificationKeys[i], payloadBytes, expectedMac);
-
-            if (CryptographicOperations.FixedTimeEquals(candidateMac, expectedMac))
+            if (Volatile.Read(ref _disposed) != 0)
             {
-               return true;
+               return false;
             }
-         }
 
-         return false;
+            for (var i = 0; i < _verificationKeys.Length; i++)
+            {
+               HMACSHA256.HashData(_verificationKeys[i], payloadBytes, expectedMac);
+
+               if (CryptographicOperations.FixedTimeEquals(candidateMac, expectedMac))
+               {
+                  return true;
+               }
+            }
+
+            return false;
+         }
       }
       finally
       {
