@@ -11,6 +11,7 @@ public sealed class PipelineModuleAttribute : Attribute
    public PipelineModuleAttribute(string name)
    {
       ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
       Name = name;
    }
 

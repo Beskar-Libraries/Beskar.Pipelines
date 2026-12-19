@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
 using Beskar.Memory.Results;
 using Beskar.Pipelines.Contracts.Interfaces;
 
@@ -91,4 +92,23 @@ public readonly record struct PipelineResult<T> : IPipelineFailureFactory<Pipeli
    /// <summary>Implicitly wraps a failure error.</summary>
    public static implicit operator PipelineResult<T>(PipelineError error)
       => new(in error);
+
+   private bool PrintMembers(StringBuilder builder)
+   {
+      builder.Append("IsSuccess = ");
+      builder.Append(IsSuccess);
+
+      if (IsSuccess)
+      {
+         builder.Append(", Value = ");
+         builder.Append(_value);
+      }
+      else
+      {
+         builder.Append(", Error = ");
+         builder.Append(_error);
+      }
+
+      return true;
+   }
 }

@@ -73,6 +73,7 @@ public sealed class PipelineContext
    public void SetItem<T>(string key, T value)
    {
       ArgumentException.ThrowIfNullOrWhiteSpace(key);
+
       _items ??= new Dictionary<string, object?>(4, StringComparer.Ordinal);
       _items[key] = value;
    }

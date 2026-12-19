@@ -18,6 +18,7 @@ public sealed class FormFilePart
       ArgumentException.ThrowIfNullOrWhiteSpace(fieldName);
       ArgumentNullException.ThrowIfNull(fileName);
       ArgumentNullException.ThrowIfNull(contentType);
+      ArgumentOutOfRangeException.ThrowIfNegative(length);
       ArgumentNullException.ThrowIfNull(openReadStream);
 
       FieldName = fieldName;

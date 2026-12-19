@@ -29,8 +29,8 @@ public sealed class PipelinePrincipal
       string? tokenId = null)
       : this(
          true,
-         userId,
-         displayName,
+         userId ?? throw new ArgumentNullException(nameof(userId)),
+         displayName ?? string.Empty,
          tenantId,
          roles ?? [],
          scopes ?? [],
