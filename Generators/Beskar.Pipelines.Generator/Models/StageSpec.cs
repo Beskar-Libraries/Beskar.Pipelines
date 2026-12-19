@@ -14,4 +14,5 @@ internal readonly record struct StageSpec(
    bool HonorAllowAnonymous,
    SequenceArray<string> Pipelines,
    SequenceArray<string> ExcludedPipelines,
-   bool IsBuiltIn);
+   bool IsBuiltIn,
+   HandlerLifetimeKind Lifetime = HandlerLifetimeKind.Singleton);

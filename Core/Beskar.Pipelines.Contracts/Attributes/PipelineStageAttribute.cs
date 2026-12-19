@@ -1,3 +1,5 @@
+using Microsoft.Extensions.DependencyInjection;
+
 namespace Beskar.Pipelines.Contracts.Attributes;
 
 /// <summary>
@@ -8,6 +10,9 @@ public sealed class PipelineStageAttribute(int order) : Attribute
 {
    /// <summary>Execution order; smaller numbers execute earlier (closer to the outer transport edge).</summary>
    public int Order { get; } = order;
+
+   /// <summary>DI service lifetime for this stage. Defaults to <see cref="ServiceLifetime.Singleton"/> for zero per-call DI lookups; use <see cref="ServiceLifetime.Scoped"/> when injecting per-request services such as an EF Core <c>DbContext</c>.</summary>
+   public ServiceLifetime Lifetime { get; init; } = ServiceLifetime.Singleton;
 
    /// <summary>Optional marker attribute type required on a request for this stage to be wired into its generated pipeline.</summary>
    public Type? RequiresAttribute { get; init; }

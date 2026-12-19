@@ -6,6 +6,8 @@ namespace Beskar.Pipelines.AspNetCore.Tests.Fixtures;
 [JsonSerializable(typeof(BindAllParamsResponse))]
 [JsonSerializable(typeof(MixedPostOrderCommand))]
 [JsonSerializable(typeof(MixedPostOrderResponse))]
+[JsonSerializable(typeof(SubmitProfileFormResponse))]
+[JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(int))]
 [JsonSerializable(typeof(long))]
 public sealed partial class AspNetJsonContext : JsonSerializerContext;

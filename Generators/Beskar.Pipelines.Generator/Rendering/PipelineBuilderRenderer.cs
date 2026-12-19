@@ -110,7 +110,7 @@ internal sealed class PipelineBuilderRenderer(
          writer.WriteLineInterpolated($"builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IPipelineEventInvoker<{group.EventTypeGlobalName}>, global::Beskar.Pipelines.{prefix}PipelineCompiled.__EventInvoker_{i}>());");
       }
 
-      var customStages = _spec.CustomStageOpenGlobalNames.Array;
+      var customStages = _spec.CustomStages.Array;
 
       if (customStages.Length > 0 && (registered.Count > 0 || eventGroups.Length > 0))
       {
@@ -119,7 +119,9 @@ internal sealed class PipelineBuilderRenderer(
 
       for (var i = 0; i < customStages.Length; i++)
       {
-         writer.WriteLineInterpolated($"builder.Services.TryAddSingleton(typeof({customStages[i]}<,>));");
+         var st = customStages[i];
+         var method = GetLifetimeRegistrationMethod(st.Lifetime);
+         writer.WriteLineInterpolated($"builder.Services.{method}(typeof({st.OpenTypeGlobalName}<,>));");
       }
 
       if (registered.Count > 0 || eventGroups.Length > 0 || customStages.Length > 0)

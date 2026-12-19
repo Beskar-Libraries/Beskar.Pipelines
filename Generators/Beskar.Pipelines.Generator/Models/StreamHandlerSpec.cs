@@ -9,5 +9,6 @@ internal readonly record struct StreamHandlerSpec(
    string QueryTypeGlobalName,
    string QueryDisplayName,
    string ItemTypeGlobalName,
+   AuthMetadataSpec Auth,
    HttpEndpointSpec HttpEndpoint,
    LocationSpec? Location);

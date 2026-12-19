@@ -12,9 +12,11 @@ namespace Beskar.Pipelines.AspNetCore.Transport;
 /// and <see cref="IOutputPipeTransport"/> adapter over raw ASP.NET Core <see cref="HttpContext"/>.
 /// Requires zero ASP.NET Core authentication, localization, or rate-limiting middleware.
 /// </summary>
-public sealed class AspNetTransportContext : ITransportContext, ICookieTransport, IInputPipeTransport, IOutputPipeTransport
+public sealed class AspNetTransportContext : ITransportContext, ICookieTransport, IInputPipeTransport, IOutputPipeTransport, IFormTransport
 {
    private HttpContext? _http;
+   private IFormCollection? _form;
+   private FormFilePart[]? _formFiles;
 
    internal AspNetTransportContext()
    {
@@ -60,6 +62,42 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    public PipeWriter OutputPipe => Http.Response.BodyWriter;
 
    /// <inheritdoc />
+   public IReadOnlyList<FormFilePart> Files
+   {
+      get
+      {
+         if (_form is null || _form.Files.Count == 0)
+         {
+            return [];
+         }
+
+         var cached = _formFiles;
+
+         if (cached is not null)
+         {
+            return cached;
+         }
+
+         var count = _form.Files.Count;
+         var parts = new FormFilePart[count];
+
+         for (var i = 0; i < count; i++)
+         {
+            var file = _form.Files[i];
+            parts[i] = new FormFilePart(
+               file.Name,
+               file.FileName,
+               file.ContentType ?? "application/octet-stream",
+               file.Length,
+               file.OpenReadStream);
+         }
+
+         _formFiles = parts;
+         return parts;
+      }
+   }
+
+   /// <inheritdoc />
    public void SetContentType(string contentType)
    {
       var response = Http.Response;
@@ -75,14 +113,37 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    {
       ArgumentNullException.ThrowIfNull(httpContext);
       _http = httpContext;
+      _form = null;
+      _formFiles = null;
    }
 
-   /// <summary>Clears the bound <see cref="HttpContext"/> before returning to the pool.</summary>
+   /// <summary>Attaches a parsed <see cref="IFormCollection"/> for <see cref="IFormTransport"/> access during this request.</summary>
+   public void BindForm(IFormCollection form)
+   {
+      ArgumentNullException.ThrowIfNull(form);
+      _form = form;
+      _formFiles = null;
+   }
+
+   /// <summary>Clears the bound <see cref="HttpContext"/> and form references before returning to the pool.</summary>
    public void Reset()
-      => _http = null;
+   {
+      _http = null;
+      _form = null;
+      _formFiles = null;
+   }
 
    internal bool TryResetForPool()
-      => Interlocked.Exchange(ref _http, null) is not null;
+   {
+      if (Interlocked.Exchange(ref _http, null) is null)
+      {
+         return false;
+      }
+
+      _form = null;
+      _formFiles = null;
+      return true;
+   }
 
    /// <inheritdoc />
    public bool TryGetMetadata(string key, [NotNullWhen(true)] out string? value)
@@ -112,6 +173,12 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    public bool TryGetFeature<TFeature>([NotNullWhen(true)] out TFeature? feature)
       where TFeature : class
    {
+      if (typeof(TFeature) == typeof(IFormTransport) && _form is null)
+      {
+         feature = null;
+         return false;
+      }
+
       if (this is TFeature matched)
       {
          feature = matched;
@@ -119,6 +186,19 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
       }
 
       feature = null;
+      return false;
+   }
+
+   /// <inheritdoc />
+   public bool TryGetFormField(string name, [NotNullWhen(true)] out string? value)
+   {
+      if (_form is not null && _form.TryGetValue(name, out var values) && values.Count > 0)
+      {
+         value = values.Count == 1 ? values[0] : values.ToString();
+         return value is not null;
+      }
+
+      value = null;
       return false;
    }
 

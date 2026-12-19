@@ -9,4 +9,4 @@ internal readonly record struct PipelineAssemblySpec(
    SequenceArray<StreamHandlerSpec> StreamHandlers,
    SequenceArray<EventGroupSpec> EventGroups,
    SequenceArray<StageSpec> Stages,
-   SequenceArray<string> CustomStageOpenGlobalNames);
+   SequenceArray<CustomStageSpec> CustomStages);

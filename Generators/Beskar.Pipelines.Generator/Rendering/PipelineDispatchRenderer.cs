@@ -113,6 +113,18 @@ internal sealed class PipelineDispatchRenderer(
          }
       }
 
+      for (var i = 0; i < streamHandlers.Length; i++)
+      {
+         var sh = streamHandlers[i];
+
+         if (sh.Auth.IsRequired)
+         {
+            var streamAuth = sh.Auth;
+            EmitStreamAuthField(ref writer, i, in streamAuth);
+            hasStaticFields = true;
+         }
+      }
+
       if (hasStaticFields && (handlers.Length > 0 || eventGroups.Length > 0))
       {
          writer.WriteLine();
@@ -174,6 +186,7 @@ internal sealed class PipelineDispatchRenderer(
             compiledClassName,
             handlers,
             streamHandlers,
+            stages,
             emitPublic: true);
       }
 
@@ -187,6 +200,7 @@ internal sealed class PipelineDispatchRenderer(
             compiledClassName,
             handlers,
             streamHandlers,
+            stages,
             emitPublic: false);
       }
    }
@@ -222,6 +236,7 @@ internal sealed class PipelineDispatchRenderer(
       string compiledClassName,
       HandlerSpec[] handlers,
       StreamHandlerSpec[] streamHandlers,
+      StageSpec[] allStages,
       bool emitPublic)
    {
       writer.WriteLineInterpolated($"{accessibility} static class {className}");
@@ -245,7 +260,7 @@ internal sealed class PipelineDispatchRenderer(
          }
 
          firstMethod = false;
-         EmitSendMethods(ref writer, i, in handlers[i], compiledClassName);
+         EmitSendMethods(ref writer, i, in handlers[i], compiledClassName, allStages);
       }
 
       for (var i = 0; i < streamHandlers.Length; i++)
@@ -261,7 +276,7 @@ internal sealed class PipelineDispatchRenderer(
          }
 
          firstMethod = false;
-         EmitStreamMethods(ref writer, in streamHandlers[i]);
+         EmitStreamMethods(ref writer, i, in streamHandlers[i], compiledClassName);
       }
 
       writer.CloseBody();
@@ -279,6 +294,19 @@ internal sealed class PipelineDispatchRenderer(
       var rolesLiteral = FormatStringArrayLiteral(auth.Roles.Array);
       var scopesLiteral = FormatStringArrayLiteral(auth.Scopes.Array);
       writer.WriteLineInterpolated($"internal static readonly AuthorizationRequirement __Auth_{index} = new({rolesLiteral}, {scopesLiteral});");
+   }
+
+   private static void EmitStreamAuthField(ref CodeTextWriter writer, int index, in AuthMetadataSpec auth)
+   {
+      if (auth.Roles.Length == 0 && auth.Scopes.Length == 0)
+      {
+         writer.WriteLineInterpolated($"internal static readonly AuthorizationRequirement __StreamAuth_{index} = AuthorizationRequirement.AuthenticatedOnly;");
+         return;
+      }
+
+      var rolesLiteral = FormatStringArrayLiteral(auth.Roles.Array);
+      var scopesLiteral = FormatStringArrayLiteral(auth.Scopes.Array);
+      writer.WriteLineInterpolated($"internal static readonly AuthorizationRequirement __StreamAuth_{index} = new({rolesLiteral}, {scopesLiteral});");
    }
 
    private static void EmitRateLimitField(ref CodeTextWriter writer, int index, in RateLimitMetadataSpec rate)
@@ -357,18 +385,24 @@ internal sealed class PipelineDispatchRenderer(
          writer.WriteLineInterpolated($"private readonly {handler.HandlerTypeGlobalName} _handler;");
       }
 
+      var singletonStageCount = 0;
+
       for (var s = 0; s < applicable.Count; s++)
       {
-         var closedStage = $"{applicable[s].OpenTypeGlobalName}<{reqType}, {respType}>";
-         writer.WriteLineInterpolated($"private readonly {closedStage} _s{s};");
+         if (applicable[s].Lifetime == HandlerLifetimeKind.Singleton)
+         {
+            var closedStage = $"{applicable[s].OpenTypeGlobalName}<{reqType}, {respType}>";
+            writer.WriteLineInterpolated($"private readonly {closedStage} _s{s};");
+            singletonStageCount++;
+         }
       }
 
-      if (isSingletonHandler || applicable.Count > 0)
+      if (isSingletonHandler || singletonStageCount > 0)
       {
          writer.WriteLine();
       }
 
-      var ctorParams = new List<string>(applicable.Count + 1);
+      var ctorParams = new List<string>(singletonStageCount + 1);
 
       if (isSingletonHandler)
       {
@@ -377,8 +411,11 @@ internal sealed class PipelineDispatchRenderer(
 
       for (var s = 0; s < applicable.Count; s++)
       {
-         var closedStage = $"{applicable[s].OpenTypeGlobalName}<{reqType}, {respType}>";
-         ctorParams.Add($"{closedStage} s{s}");
+         if (applicable[s].Lifetime == HandlerLifetimeKind.Singleton)
+         {
+            var closedStage = $"{applicable[s].OpenTypeGlobalName}<{reqType}, {respType}>";
+            ctorParams.Add($"{closedStage} s{s}");
+         }
       }
 
       writer.WriteLineInterpolated($"public __Exec_{index}({string.Join(", ", ctorParams)})");
@@ -391,21 +428,36 @@ internal sealed class PipelineDispatchRenderer(
 
       for (var s = 0; s < applicable.Count; s++)
       {
-         writer.WriteLineInterpolated($"_s{s} = s{s};");
+         if (applicable[s].Lifetime == HandlerLifetimeKind.Singleton)
+         {
+            writer.WriteLineInterpolated($"_s{s} = s{s};");
+         }
       }
 
       writer.CloseBody();
       writer.WriteLine();
 
-      if (isSingletonHandler)
+      var execParams = new List<string>(applicable.Count + 4);
+
+      if (!isSingletonHandler)
       {
-         writer.WriteLineInterpolated($"public ValueTask<{respType}> Execute({reqType} request, PipelineContext context, CancellationToken ct)");
-      }
-      else
-      {
-         writer.WriteLineInterpolated($"public ValueTask<{respType}> Execute({handler.HandlerTypeGlobalName} handler, {reqType} request, PipelineContext context, CancellationToken ct)");
+         execParams.Add($"{handler.HandlerTypeGlobalName} handler");
       }
 
+      for (var s = 0; s < applicable.Count; s++)
+      {
+         if (applicable[s].Lifetime != HandlerLifetimeKind.Singleton)
+         {
+            var closedStage = $"{applicable[s].OpenTypeGlobalName}<{reqType}, {respType}>";
+            execParams.Add($"{closedStage} s{s}");
+         }
+      }
+
+      execParams.Add($"{reqType} request");
+      execParams.Add("PipelineContext context");
+      execParams.Add("CancellationToken ct");
+
+      writer.WriteLineInterpolated($"public ValueTask<{respType}> Execute({string.Join(", ", execParams)})");
       writer.OpenBody();
 
       var handlerExpr = isSingletonHandler ? "_handler" : "handler";
@@ -423,12 +475,14 @@ internal sealed class PipelineDispatchRenderer(
          for (var s = applicable.Count - 1; s >= 1; s--)
          {
             var closedStage = $"{applicable[s].OpenTypeGlobalName}<{reqType}, {respType}>";
+            var stageExpr = applicable[s].Lifetime == HandlerLifetimeKind.Singleton ? $"_s{s}" : $"s{s}";
             var nextWrapperType = $"StagePipelineInvoker<{reqType}, {respType}, {closedStage}, {currentNextType}>";
-            writer.WriteLineInterpolated($"var n{s} = new {nextWrapperType}(_s{s}, n{s + 1});");
+            writer.WriteLineInterpolated($"var n{s} = new {nextWrapperType}({stageExpr}, n{s + 1});");
             currentNextType = nextWrapperType;
          }
 
-         writer.WriteLine("return _s0.ExecuteAsync(request, context, n1, ct);");
+         var outerStageExpr = applicable[0].Lifetime == HandlerLifetimeKind.Singleton ? "_s0" : "s0";
+         writer.WriteLineInterpolated($"return {outerStageExpr}.ExecuteAsync(request, context, n1, ct);");
       }
 
       writer.CloseBody();
@@ -512,7 +566,8 @@ internal sealed class PipelineDispatchRenderer(
       ref CodeTextWriter writer,
       int index,
       in HandlerSpec handler,
-      string compiledClassName)
+      string compiledClassName,
+      StageSpec[] allStages)
    {
       var reqType = handler.RequestTypeGlobalName;
       var respType = handler.ResponseTypeGlobalName;
@@ -523,6 +578,7 @@ internal sealed class PipelineDispatchRenderer(
       writer.OpenBody();
 
       writer.WriteLineInterpolated($"context.RequestName = \"{reqNameLit}\";");
+      writer.WriteLine("context.RequestServices = dispatcher.Services;");
 
       if (handler.Auth.IsRequired)
       {
@@ -590,15 +646,38 @@ internal sealed class PipelineDispatchRenderer(
       writer.WriteLine();
       writer.WriteLineInterpolated($"var exec = dispatcher.Services.GetRequiredService<{compiledClassName}.__Exec_{index}>();");
 
-      if (isSingletonHandler)
-      {
-         writer.WriteLine("return exec.Execute(request, context, ct);");
-      }
-      else
+      var execArgs = new List<string>();
+
+      if (!isSingletonHandler)
       {
          writer.WriteLineInterpolated($"var handler = dispatcher.Services.GetRequiredService<{handler.HandlerTypeGlobalName}>();");
-         writer.WriteLine("return exec.Execute(handler, request, context, ct);");
+         execArgs.Add("handler");
       }
+
+      var stageIndex = 0;
+
+      for (var s = 0; s < allStages.Length; s++)
+      {
+         if (!PipelineGenerator.StageAppliesTo(in allStages[s], in handler))
+         {
+            continue;
+         }
+
+         if (allStages[s].Lifetime != HandlerLifetimeKind.Singleton)
+         {
+            var closedStage = $"{allStages[s].OpenTypeGlobalName}<{reqType}, {respType}>";
+            writer.WriteLineInterpolated($"var s{stageIndex} = dispatcher.Services.GetRequiredService<{closedStage}>();");
+            execArgs.Add($"s{stageIndex}");
+         }
+
+         stageIndex++;
+      }
+
+      execArgs.Add("request");
+      execArgs.Add("context");
+      execArgs.Add("ct");
+
+      writer.WriteLineInterpolated($"return exec.Execute({string.Join(", ", execArgs)});");
 
       writer.CloseBody();
       writer.WriteLine();
@@ -629,7 +708,11 @@ internal sealed class PipelineDispatchRenderer(
       writer.CloseBody();
    }
 
-   private static void EmitStreamMethods(ref CodeTextWriter writer, in StreamHandlerSpec streamHandler)
+   private static void EmitStreamMethods(
+      ref CodeTextWriter writer,
+      int index,
+      in StreamHandlerSpec streamHandler,
+      string compiledClassName)
    {
       var queryType = streamHandler.QueryTypeGlobalName;
       var itemType = streamHandler.ItemTypeGlobalName;
@@ -638,6 +721,18 @@ internal sealed class PipelineDispatchRenderer(
       writer.WriteLineInterpolated($"public IAsyncEnumerable<{itemType}> StreamAsync({queryType} query, PipelineContext context, CancellationToken ct = default)");
       writer.OpenBody();
       writer.WriteLineInterpolated($"context.RequestName = \"{queryNameLit}\";");
+      writer.WriteLine("context.RequestServices = dispatcher.Services;");
+
+      if (streamHandler.Auth.IsRequired)
+      {
+         writer.WriteLineInterpolated($"context.AuthorizationRequirement = {compiledClassName}.__StreamAuth_{index};");
+         writer.WriteLineInterpolated($"PipelineContextHelper.EnsureAuthorized(context, dispatcher.Services, {compiledClassName}.__StreamAuth_{index});");
+      }
+      else
+      {
+         writer.WriteLine("context.AuthorizationRequirement = null;");
+      }
+
       writer.WriteLineInterpolated($"var handler = dispatcher.Services.GetRequiredService<{streamHandler.HandlerTypeGlobalName}>();");
       writer.WriteLine("return handler.HandleAsync(query, context, ct);");
       writer.CloseBody();

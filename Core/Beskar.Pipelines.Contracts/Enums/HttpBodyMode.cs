@@ -18,5 +18,8 @@ public enum HttpBodyMode : byte
    Json = 2,
 
    /// <summary>Leaves the raw <c>PipeReader</c> untouched for zero-copy streaming inside the handler via <c>IInputPipeTransport</c>.</summary>
-   Pipe = 3
+   Pipe = 3,
+
+   /// <summary>Reads <c>application/x-www-form-urlencoded</c> or <c>multipart/form-data</c> fields and files, binding <c>[FromFormParam]</c> values and exposing <c>IFormTransport</c>.</summary>
+   Form = 4
 }

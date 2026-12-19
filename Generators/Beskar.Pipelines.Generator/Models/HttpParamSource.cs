@@ -6,5 +6,6 @@ internal enum HttpParamSource : byte
    Route = 1,
    Query = 2,
    Header = 3,
-   Cookie = 4
+   Cookie = 4,
+   Form = 5
 }

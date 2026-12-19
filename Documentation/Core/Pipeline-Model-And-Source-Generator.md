@@ -19,13 +19,20 @@ Mark stateless handlers with `[PipelineHandler(ServiceLifetime.Singleton)]` to i
 * `[RawPipeline]` strips all default global stages (`Metrics`, `Correlation`, `Language`, `ExceptionHandling`) while still honoring explicitly opted-in attributes/interfaces — useful for ultra-low-latency probes (`~41 ns / 0 B`).
 * `[SkipPipelineStage(typeof(RateLimitStage<,>))]` excludes a single stage for one request at compile time.
 
-## Custom Stages
+## Custom Stages & Lifetimes
 
 Declare an open-generic class implementing `IPipelineStage<TRequest, TResponse>` with `[PipelineStage(order)]`. The source generator discovers and registers it automatically:
 
+* Defaults to `ServiceLifetime.Singleton` (injected into `__Exec_N` with zero per-call DI lookup).
+* Set `Lifetime = ServiceLifetime.Scoped` (or `Transient`) when injecting per-request services such as an EF Core `DbContext` so the stage shares the exact same request scope as the handler.
+* Any stage can also resolve per-request services via `context.RequestServices`.
+* To share custom stages across assemblies in a modular monolith, declare `[assembly: ExportPipelineStage(typeof(MyStage<,>))]` in the defining assembly.
+
 ```csharp
-[PipelineStage(30)]
-public sealed class ServerTimingStage<TRequest, TResponse>(TimeProvider clock)
+[assembly: ExportPipelineStage(typeof(DbTransactionStage<,>))]
+
+[PipelineStage(150, Lifetime = ServiceLifetime.Scoped)]
+public sealed class DbTransactionStage<TRequest, TResponse>(AppDbContext db)
    : IPipelineStage<TRequest, TResponse>
 {
    public async ValueTask<TResponse> ExecuteAsync<TNext>(
@@ -35,9 +42,14 @@ public sealed class ServerTimingStage<TRequest, TResponse>(TimeProvider clock)
       CancellationToken ct)
       where TNext : struct, IPipelineNext<TRequest, TResponse>
    {
-      var start = clock.GetTimestamp();
+      await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
       var response = await next.InvokeAsync(request, context, ct).ConfigureAwait(false);
-      context.Transport.SetResponseMetadata("Server-Timing", $"pipeline;dur={clock.GetElapsedTime(start).TotalMilliseconds:F3}");
+
+      if (response is not IPipelineResultInspectable inspectable || !inspectable.TryGetError(out _))
+      {
+         await tx.CommitAsync(ct).ConfigureAwait(false);
+      }
+
       return response;
    }
 }

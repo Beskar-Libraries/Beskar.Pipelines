@@ -55,6 +55,19 @@ public static class PipelineHttpBindingHelper
    public static bool TryGetCookieString(HttpContext http, string name, out string? value)
       => http.Request.Cookies.TryGetValue(name, out value);
 
+   /// <summary>Extracts a raw string from a parsed HTTP form collection.</summary>
+   public static bool TryGetFormString(IFormCollection form, string name, out string? value)
+   {
+      if (form.TryGetValue(name, out var values) && values.Count > 0)
+      {
+         value = values.Count == 1 ? values[0] : values.ToString();
+         return value is not null;
+      }
+
+      value = null;
+      return false;
+   }
+
    /// <summary>Parses a 32-bit integer using <see cref="CultureInfo.InvariantCulture"/>.</summary>
    public static bool TryParseInt32(string? raw, out int value)
       => int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
@@ -129,6 +142,31 @@ public static class PipelineHttpBindingHelper
       catch (JsonException)
       {
          return (false, default!, PipelineError.Validation("http.invalid_json", "Request body contains invalid JSON."));
+      }
+   }
+
+   /// <summary>Reads a URL-encoded or multipart HTTP form body cleanly, returning a validation error on missing or malformed form content.</summary>
+   public static async ValueTask<(bool Success, IFormCollection? Form, PipelineError Error)> TryReadFormAsync(
+      HttpContext http,
+      CancellationToken ct)
+   {
+      if (!http.Request.HasFormContentType)
+      {
+         return (false, null, PipelineError.Validation("http.form_required", "Request Content-Type must be application/x-www-form-urlencoded or multipart/form-data."));
+      }
+
+      try
+      {
+         var form = await http.Request.ReadFormAsync(ct).ConfigureAwait(false);
+         return (true, form, default);
+      }
+      catch (InvalidDataException)
+      {
+         return (false, null, PipelineError.Validation("http.invalid_form", "Request body contains malformed form data."));
+      }
+      catch (IOException)
+      {
+         return (false, null, PipelineError.Validation("http.invalid_form", "Request form stream ended unexpectedly."));
       }
    }
 

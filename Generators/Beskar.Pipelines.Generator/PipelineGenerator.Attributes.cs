@@ -26,6 +26,7 @@ public sealed partial class PipelineGenerator
    private const string FromQueryParamAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.FromQueryParamAttribute";
    private const string FromHeaderParamAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.FromHeaderParamAttribute";
    private const string FromCookieParamAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.FromCookieParamAttribute";
+   private const string FromFormParamAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.FromFormParamAttribute";
    private const string PipelineResultMetadata = "Beskar.Pipelines.Contracts.Models.PipelineResult`1";
    private const string PipelineUnitMetadata = "Beskar.Pipelines.Contracts.Models.PipelineUnit";
    private const string AspNetBindingHelperMetadata = "Beskar.Pipelines.AspNetCore.Http.PipelineHttpBindingHelper";
@@ -39,6 +40,7 @@ public sealed partial class PipelineGenerator
    private const string PipelineStageAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineStageAttribute";
    private const string PipelineHandlerAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineHandlerAttribute";
    private const string PipelineModuleAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineModuleAttribute";
+   private const string ExportPipelineStageAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.ExportPipelineStageAttribute";
 
    private static readonly string[] KnownStageMetadataNames =
    [

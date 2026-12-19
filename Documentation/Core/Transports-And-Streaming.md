@@ -11,6 +11,7 @@ Handlers and stages never depend on `HttpContext`, sockets, or broker SDKs direc
 | `IInputPipeTransport` | Zero-copy `PipeReader` for incoming payloads (`ContentType`, `ContentLength`) | `InMemoryTransportContext`, `AspNetTransportContext`, `WebSocketTransportContext` |
 | `IOutputPipeTransport` | Zero-copy `PipeWriter` + `SetContentType(...)` for outgoing streams | `InMemoryTransportContext`, `AspNetTransportContext`, `WebSocketTransportContext` |
 | `IStreamPushTransport` | Named server-push frames (`PushAsync`) | `InMemoryTransportContext`, `WebSocketTransportContext` |
+| `IFormTransport` | Parsed form fields (`TryGetFormField`) and uploaded `FormFilePart` files (`Files`) | `InMemoryTransportContext`, `AspNetTransportContext` |
 
 ## Zero-Copy `System.IO.Pipelines` Handler
 
@@ -48,4 +49,4 @@ public async ValueTask<PipelineResult<long>> HandleAsync(
 ## WebSockets & In-Memory Testing
 
 * **`WebSocketTransportContext`**: Adapts `System.Net.WebSockets.WebSocket` to `ITransportContext`, `IInputPipeTransport`, `IOutputPipeTransport`, and `IStreamPushTransport`, allowing existing auth, validation, rate-limit, and streaming handlers to run unchanged over WebSockets.
-* **`InMemoryTransportContext`**: Reusable test/CLI transport with fluent `.WithMetadata(...)`, `.WithCookie(...)`, `.WithInputPipe(...)`, `.WithOutputPipe(...)`, and `.Reset()` helpers.
+* **`InMemoryTransportContext`**: Reusable test/CLI transport with fluent `.WithMetadata(...)`, `.WithCookie(...)`, `.WithFormField(...)`, `.WithFormFile(...)`, `.WithInputPipe(...)`, `.WithOutputPipe(...)`, and `.Reset()` helpers.

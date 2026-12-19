@@ -120,6 +120,7 @@ public sealed partial class PipelineGenerator
                   {
                      var queryType = iface.TypeArguments[0];
                      var itemType = iface.TypeArguments[1];
+                     var streamAuth = ExtractStreamAuthMetadata(queryType);
                      var httpEndpoint = ExtractHttpEndpointSpec(queryType, itemType, isStreamQuery: true);
 
                      streamHandlers.Add(new StreamHandlerSpec(
@@ -129,6 +130,7 @@ public sealed partial class PipelineGenerator
                         queryType.ToDisplayString(GlobalTypeFormat),
                         queryType.Name,
                         itemType.ToDisplayString(GlobalTypeFormat),
+                        streamAuth,
                         httpEndpoint,
                         location));
                   }
@@ -199,7 +201,51 @@ public sealed partial class PipelineGenerator
          TryExtractStage(symbol, attr, isBuiltIn: true, list, ignoredDiagnostics);
       }
 
+      DiscoverExportedStages(compilation.Assembly, list, ignoredDiagnostics, ct);
+
+      foreach (var referencedAssembly in compilation.SourceModule.ReferencedAssemblySymbols)
+      {
+         ct.ThrowIfCancellationRequested();
+         DiscoverExportedStages(referencedAssembly, list, ignoredDiagnostics, ct);
+      }
+
       return new CompilationInfoSpec(assemblyIdentifier, hasAspNetCoreAdapter, new SequenceArray<StageSpec>(list.ToArray()));
+   }
+
+   private static void DiscoverExportedStages(
+      IAssemblySymbol assembly,
+      List<StageSpec> stages,
+      List<DiagnosticSpec> ignoredDiagnostics,
+      CancellationToken ct)
+   {
+      var attrs = assembly.GetAttributes();
+
+      for (var i = 0; i < attrs.Length; i++)
+      {
+         ct.ThrowIfCancellationRequested();
+         var attr = attrs[i];
+
+         if (attr.AttributeClass is null
+            || !HasMetadataName(attr.AttributeClass, ExportPipelineStageAttributeMetadata)
+            || attr.ConstructorArguments.Length == 0
+            || attr.ConstructorArguments[0].Value is not INamedTypeSymbol rawStageSymbol)
+         {
+            continue;
+         }
+
+         var stageSymbol = rawStageSymbol.IsUnboundGenericType
+            ? rawStageSymbol.OriginalDefinition
+            : rawStageSymbol;
+
+         var stageAttr = FindAttribute(stageSymbol, PipelineStageAttributeMetadata);
+
+         if (stageAttr is null)
+         {
+            continue;
+         }
+
+         TryExtractStage(stageSymbol, stageAttr, isBuiltIn: false, stages, ignoredDiagnostics);
+      }
    }
 
    private static MaybeSpec<PipelineAssemblySpec> BuildAssemblySpec(
@@ -215,12 +261,22 @@ public sealed partial class PipelineGenerator
       var allEventHandlers = new List<EventHandlerSpec>();
       var allDistributedEvents = new List<DistributedEventSpec>();
       var stageMap = new Dictionary<string, StageSpec>(StringComparer.Ordinal);
-      var customStageOpenNames = new List<string>();
+      var customStages = new List<CustomStageSpec>();
+      var hasLocalCustomStages = false;
 
       for (var i = 0; i < builtInStages.Length; i++)
       {
          var st = builtInStages[i];
-         stageMap[st.OpenTypeGlobalName] = st;
+
+         if (!stageMap.ContainsKey(st.OpenTypeGlobalName))
+         {
+            stageMap[st.OpenTypeGlobalName] = st;
+
+            if (!st.IsBuiltIn)
+            {
+               customStages.Add(new CustomStageSpec(st.OpenTypeGlobalName, st.Lifetime));
+            }
+         }
       }
 
       for (var i = 0; i < discovered.Length; i++)
@@ -264,7 +320,8 @@ public sealed partial class PipelineGenerator
 
                if (!st.IsBuiltIn)
                {
-                  customStageOpenNames.Add(st.OpenTypeGlobalName);
+                  hasLocalCustomStages = true;
+                  customStages.Add(new CustomStageSpec(st.OpenTypeGlobalName, st.Lifetime));
                }
             }
          }
@@ -413,12 +470,12 @@ public sealed partial class PipelineGenerator
       }
 
       eventGroups.Sort(static (a, b) => string.CompareOrdinal(a.EventTypeGlobalName, b.EventTypeGlobalName));
-      customStageOpenNames.Sort(StringComparer.Ordinal);
+      customStages.Sort(static (a, b) => string.CompareOrdinal(a.OpenTypeGlobalName, b.OpenTypeGlobalName));
 
       if (validHandlers.Count == 0
          && validStreamHandlers.Count == 0
          && eventGroups.Count == 0
-         && customStageOpenNames.Count == 0)
+         && !hasLocalCustomStages)
       {
          return diagBuilder.Build();
       }
@@ -430,7 +487,7 @@ public sealed partial class PipelineGenerator
          new SequenceArray<StreamHandlerSpec>(validStreamHandlers.ToArray()),
          new SequenceArray<EventGroupSpec>(eventGroups.ToArray()),
          new SequenceArray<StageSpec>(sortedStages.ToArray()),
-         new SequenceArray<string>(customStageOpenNames.ToArray()));
+         new SequenceArray<CustomStageSpec>(customStages.ToArray()));
 
       return diagBuilder.Build(spec);
    }
@@ -572,6 +629,7 @@ public sealed partial class PipelineGenerator
       string? requiredIfaceMetadata = null;
       var onlyWhenFailureFactory = false;
       var honorAllowAnonymous = false;
+      var stageLifetime = HandlerLifetimeKind.Singleton;
       var pipelines = Array.Empty<string>();
       var excludedPipelines = Array.Empty<string>();
 
@@ -579,7 +637,17 @@ public sealed partial class PipelineGenerator
       {
          var named = attr.NamedArguments[i];
 
-         if (string.Equals(named.Key, "RequiresAttribute", StringComparison.Ordinal)
+         if (string.Equals(named.Key, "Lifetime", StringComparison.Ordinal)
+            && named.Value.Value is int rawLifetime)
+         {
+            stageLifetime = rawLifetime switch
+            {
+               1 => HandlerLifetimeKind.Scoped,
+               2 => HandlerLifetimeKind.Transient,
+               _ => HandlerLifetimeKind.Singleton
+            };
+         }
+         else if (string.Equals(named.Key, "RequiresAttribute", StringComparison.Ordinal)
             && named.Value.Value is INamedTypeSymbol reqAttrSymbol)
          {
             requiredAttrMetadata = GetMetadataName(reqAttrSymbol);
@@ -640,7 +708,43 @@ public sealed partial class PipelineGenerator
          honorAllowAnonymous,
          new SequenceArray<string>(pipelines),
          new SequenceArray<string>(excludedPipelines),
-         isBuiltIn));
+         isBuiltIn,
+         stageLifetime));
+   }
+
+   private static AuthMetadataSpec ExtractStreamAuthMetadata(ITypeSymbol queryType)
+   {
+      if (queryType is not INamedTypeSymbol named)
+      {
+         return new AuthMetadataSpec(false, [], []);
+      }
+
+      var allowAnonymous = false;
+      var auth = new AuthMetadataSpec(false, [], []);
+      var attrs = named.GetAttributes();
+
+      for (var i = 0; i < attrs.Length; i++)
+      {
+         var a = attrs[i];
+
+         if (a.AttributeClass is null)
+         {
+            continue;
+         }
+
+         var meta = GetMetadataName(a.AttributeClass);
+
+         if (string.Equals(meta, AllowAnonymousAttributeMetadata, StringComparison.Ordinal))
+         {
+            allowAnonymous = true;
+         }
+         else if (string.Equals(meta, AuthorizeAttributeMetadata, StringComparison.Ordinal))
+         {
+            auth = ExtractAuthMetadata(a);
+         }
+      }
+
+      return allowAnonymous ? new AuthMetadataSpec(false, [], []) : auth;
    }
 
    private static HandlerLifetimeKind ExtractHandlerLifetime(INamedTypeSymbol symbol)
@@ -1135,6 +1239,11 @@ public sealed partial class PipelineGenerator
          || string.Equals(method, "PUT", StringComparison.Ordinal)
          || string.Equals(method, "PATCH", StringComparison.Ordinal);
 
+      if (bodyMode == 0 && HasAnyExplicitFormParam(ctor, properties))
+      {
+         bodyMode = 4;
+      }
+
       if (ctor is not null)
       {
          var ctorParams = ctor.Parameters;
@@ -1171,6 +1280,12 @@ public sealed partial class PipelineGenerator
             {
                source = HttpParamSource.Route;
                wireName = implicitRouteToken;
+            }
+            else if (bodyMode == 4)
+            {
+               source = scalarKind != HttpScalarKind.Unsupported
+                  ? HttpParamSource.Form
+                  : HttpParamSource.Body;
             }
             else if (bodyMode == 1 || bodyMode == 3 || !isBodyVerb)
             {
@@ -1229,6 +1344,10 @@ public sealed partial class PipelineGenerator
             source = HttpParamSource.Route;
             wireName = implicitRouteToken;
          }
+         else if (bodyMode == 4 && scalarKind != HttpScalarKind.Unsupported)
+         {
+            source = HttpParamSource.Form;
+         }
          else if (isBodyVerb && bodyMode is 0 or 2)
          {
             source = HttpParamSource.Body;
@@ -1262,6 +1381,30 @@ public sealed partial class PipelineGenerator
       }
 
       return new SequenceArray<HttpParamSpec>(result.ToArray());
+   }
+
+   private static bool HasAnyExplicitFormParam(IMethodSymbol? ctor, List<IPropertySymbol> properties)
+   {
+      if (ctor is not null)
+      {
+         for (var i = 0; i < ctor.Parameters.Length; i++)
+         {
+            if (FindAttribute(ctor.Parameters[i], FromFormParamAttributeMetadata) is not null)
+            {
+               return true;
+            }
+         }
+      }
+
+      for (var i = 0; i < properties.Count; i++)
+      {
+         if (FindAttribute(properties[i], FromFormParamAttributeMetadata) is not null)
+         {
+            return true;
+         }
+      }
+
+      return false;
    }
 
    private static IMethodSymbol? FindPrimaryConstructor(INamedTypeSymbol reqNamed)
@@ -1357,6 +1500,13 @@ public sealed partial class PipelineGenerator
          if (string.Equals(meta, FromCookieParamAttributeMetadata, StringComparison.Ordinal))
          {
             source = HttpParamSource.Cookie;
+            explicitName = ExtractFirstStringArg(attr);
+            return true;
+         }
+
+         if (string.Equals(meta, FromFormParamAttributeMetadata, StringComparison.Ordinal))
+         {
+            source = HttpParamSource.Form;
             explicitName = ExtractFirstStringArg(attr);
             return true;
          }

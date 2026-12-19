@@ -9,11 +9,13 @@ namespace Beskar.Pipelines.Transports;
 /// Reusable in-memory transport implementing metadata, cookies, stream push, and optional <see cref="PipeReader"/>/<see cref="PipeWriter"/> capabilities.
 /// </summary>
 public sealed class InMemoryTransportContext
-   : ITransportContext, ICookieTransport, IStreamPushTransport, IInputPipeTransport, IOutputPipeTransport
+   : ITransportContext, ICookieTransport, IStreamPushTransport, IInputPipeTransport, IOutputPipeTransport, IFormTransport
 {
    private readonly Dictionary<string, string> _requestMetadata = new(StringComparer.OrdinalIgnoreCase);
    private readonly Dictionary<string, string> _responseMetadata = new(StringComparer.OrdinalIgnoreCase);
    private readonly Dictionary<string, string> _requestCookies = new(StringComparer.Ordinal);
+   private Dictionary<string, string>? _formFields;
+   private List<FormFilePart>? _formFiles;
 
    private readonly List<RecordedCookie> _responseCookies = [];
    private readonly List<string> _deletedCookies = [];
@@ -71,6 +73,9 @@ public sealed class InMemoryTransportContext
    /// <summary>Frames pushed via <see cref="IStreamPushTransport.PushAsync"/>.</summary>
    public IReadOnlyList<PushedFrame> PushedFrames => _pushedFrames;
 
+   /// <inheritdoc />
+   public IReadOnlyList<FormFilePart> Files => (IReadOnlyList<FormFilePart>?)_formFiles ?? [];
+
    /// <summary>Attaches a <see cref="PipeReader"/> for incoming streaming payload tests.</summary>
    public InMemoryTransportContext WithInputPipe(PipeReader reader, string? contentType = null, long? contentLength = null)
    {
@@ -112,6 +117,24 @@ public sealed class InMemoryTransportContext
       return this;
    }
 
+   /// <summary>Adds an incoming form field before dispatch.</summary>
+   public InMemoryTransportContext WithFormField(string name, string value)
+   {
+      ArgumentException.ThrowIfNullOrWhiteSpace(name);
+      _formFields ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+      _formFields[name] = value;
+      return this;
+   }
+
+   /// <summary>Attaches an uploaded <see cref="FormFilePart"/> before dispatch.</summary>
+   public InMemoryTransportContext WithFormFile(FormFilePart file)
+   {
+      ArgumentNullException.ThrowIfNull(file);
+      _formFiles ??= [];
+      _formFiles.Add(file);
+      return this;
+   }
+
    /// <summary>Clears all recorded metadata, cookies, frames, and pipe references for clean reuse.</summary>
    public void Reset(string? remoteAddress = "127.0.0.1", string correlationId = "")
    {
@@ -121,6 +144,8 @@ public sealed class InMemoryTransportContext
       _responseCookies.Clear();
       _deletedCookies.Clear();
       _pushedFrames.Clear();
+      _formFields?.Clear();
+      _formFiles?.Clear();
 
       _inputPipe = null;
       _outputPipe = null;
@@ -156,6 +181,14 @@ public sealed class InMemoryTransportContext
          return false;
       }
 
+      if (typeof(TFeature) == typeof(IFormTransport)
+         && (_formFields is null || _formFields.Count == 0)
+         && (_formFiles is null || _formFiles.Count == 0))
+      {
+         feature = null;
+         return false;
+      }
+
       if (this is TFeature matched)
       {
          feature = matched;
@@ -169,6 +202,18 @@ public sealed class InMemoryTransportContext
    /// <inheritdoc />
    public bool TryGetCookie(string name, [NotNullWhen(true)] out string? value)
       => _requestCookies.TryGetValue(name, out value);
+
+   /// <inheritdoc />
+   public bool TryGetFormField(string name, [NotNullWhen(true)] out string? value)
+   {
+      if (_formFields is not null && _formFields.TryGetValue(name, out value))
+      {
+         return true;
+      }
+
+      value = null;
+      return false;
+   }
 
    /// <inheritdoc />
    public void SetCookie(string name, string value, in CookieSpec spec = default)

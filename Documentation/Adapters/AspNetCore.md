@@ -5,7 +5,7 @@
 ## Declarative `[HttpEndpoint]` Mapping
 
 Decorate commands, queries, or stream queries with `[HttpEndpoint]` and call `MapGeneratedPipelineEndpoints` once at startup:
-[Audit.md](Audit.md)
+
 ```csharp
 [Authorize(Roles = ["member", "admin"])]
 [Idempotent(300, RequireKey = true)]
@@ -32,12 +32,24 @@ Parameters are only read from `HttpContext` when annotated — supporting `strin
 * `[FromQueryParam("name")]` — query string value
 * `[FromHeaderParam("name")]` — request header
 * `[FromCookieParam("name")]` — request cookie
+* `[FromFormParam("name")]` — form field (`application/x-www-form-urlencoded` or `multipart/form-data`); automatically enables form reading and attaches uploaded files to `IFormTransport`
+
+## Form Data & Multipart Uploads
+
+Use `[FromFormParam]` or `BodyMode = HttpBodyMode.Form` to read URL-encoded or multipart forms without reflection and access uploaded files through `IFormTransport`:
+
+```csharp
+[Authorize]
+[HttpEndpoint("POST", "/api/avatars", BodyMode = HttpBodyMode.Form)]
+public sealed record UploadAvatarCommand([property: FromFormParam("title")] string Title)
+   : ICommand<PipelineResult<long>>;
+```
 
 ## Streaming & Server-Sent Events
 
 * **Raw Upload (`BodyMode = HttpBodyMode.Pipe`)**: Leaves `HttpContext.Request.BodyReader` untouched for zero-copy reading via `IInputPipeTransport`.
 * **Raw Download (`ResponseMode = HttpResponseMode.Pipe`)**: Handler writes directly to `HttpContext.Response.BodyWriter` via `IOutputPipeTransport`; pre-stream pipeline failures still emit JSON error responses.
-* **SSE (`IStreamQuery<T>`)**: Automatically streams `text/event-stream` directly into `Response.BodyWriter` using a single reusable `Utf8JsonWriter` with configurable `SseEventName`.
+* **SSE (`IStreamQuery<T>`)**: Automatically streams `text/event-stream` directly into `Response.BodyWriter` using a single reusable `Utf8JsonWriter` with configurable `SseEventName`. Streams decorated with `[Authorize]` enforce authentication and role/scope checks before opening `text/event-stream`, returning `401`/`403` JSON on failure.
 
 ## Pooled Transport & Error Status Mapping
 

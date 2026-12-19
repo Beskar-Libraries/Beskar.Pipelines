@@ -63,6 +63,9 @@ public sealed class PipelineContext
    /// <summary>Simple name of the request currently executing in this context.</summary>
    public string RequestName { get; set; } = string.Empty;
 
+   /// <summary>Request-scoped <see cref="IServiceProvider"/> for the active dispatch, enabling singleton stages to resolve request-scoped services such as an EF Core <c>DbContext</c>.</summary>
+   public IServiceProvider? RequestServices { get; set; }
+
    /// <summary>Stores a custom per-request item shared across stages and handlers (lazily allocated only on first write).</summary>
    public void SetItem<T>(string key, T value)
    {
@@ -133,6 +136,7 @@ public sealed class PipelineContext
       RetryPolicy = null;
       TimeoutMilliseconds = null;
       RequestName = string.Empty;
+      RequestServices = null;
 
       if (_items is not null)
       {
