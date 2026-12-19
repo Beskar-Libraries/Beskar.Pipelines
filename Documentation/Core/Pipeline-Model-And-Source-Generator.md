@@ -55,6 +55,44 @@ public sealed class DbTransactionStage<TRequest, TResponse>(AppDbContext db)
 }
 ```
 
+## Event Fan-Out
+
+Declare an `IEvent` record and implement `IEventHandler<TEvent>` across as many handlers as needed (within one assembly or across modules). The source generator emits a compile-time `IPipelineEventInvoker<TEvent>` per assembly with zero reflection on dispatch:
+
+```csharp
+public sealed record OrderPlacedEvent(string OrderId, string Sku, decimal Total) : IEvent;
+
+internal sealed class OrderMetricsHandler : IEventHandler<OrderPlacedEvent>
+{
+   public ValueTask HandleAsync(OrderPlacedEvent domainEvent, PipelineContext context, CancellationToken ct)
+   {
+      // Record metrics
+      return ValueTask.CompletedTask;
+   }
+}
+
+internal sealed class BillingInvoiceHandler : IEventHandler<OrderPlacedEvent>
+{
+   public ValueTask HandleAsync(OrderPlacedEvent domainEvent, PipelineContext context, CancellationToken ct)
+   {
+      // Queue invoice draft
+      return ValueTask.CompletedTask;
+   }
+}
+
+// Inside a command handler:
+var placedEvent = new OrderPlacedEvent(receipt.OrderId, receipt.Sku, receipt.Total);
+
+// Sequential fan-out to all registered handlers (+ EventBridge if configured):
+await dispatcher.PublishAsync(placedEvent, context, ct).ConfigureAwait(false);
+
+// Concurrent fan-out to all registered handlers at once:
+await dispatcher.PublishParallelAsync(placedEvent, context, ct).ConfigureAwait(false);
+```
+
+* Annotate an event with `[DistributedEvent("orders/placed")]` to also forward it over an optional `IExternalEventBridge` (such as `Beskar.Pipelines.Mqtt`).
+* Handlers from every loaded module assembly are aggregated automatically without duplicating external bridge publishes.
+
 ## Multi-Assembly Modular Monoliths
 
 Each assembly with handlers emits public, assembly-named extensions alongside its internal `AddGeneratedPipelineHandlers()` / `MapGeneratedPipelineEndpoints()` aliases so a host assembly can compose multiple modules cleanly with zero naming collisions. By default the prefix is sanitized from `<AssemblyName>`, or can be customized via `[assembly: PipelineModule("Orders")]`:
