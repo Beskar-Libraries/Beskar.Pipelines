@@ -1,0 +1,418 @@
+using System.Buffers;
+using System.Buffers.Text;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Beskar.Memory.Owners;
+using Beskar.Pipelines.Contracts.Interfaces;
+using Beskar.Pipelines.Contracts.Models;
+
+namespace Beskar.Pipelines.Auth;
+
+/// <summary>
+/// Reflection-free, single-pass constant-time HMAC-SHA256 token issuer and authenticator supporting key rotation and server-side revocation.
+/// </summary>
+public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
+{
+   private const int MacLength = 32;
+   private const int MaxPayloadUtf8Bytes = 4096;
+   private const long MinUnixSeconds = -62135596800L;
+   private const long MaxUnixSeconds = 253402300799L;
+
+   private readonly byte[] _primaryKey;
+   private readonly byte[][] _verificationKeys;
+   private readonly TimeProvider _timeProvider;
+   private readonly ITokenRevocationStore? _revocationStore;
+   private readonly VerifiedTokenCache? _tokenCache;
+
+   /// <summary>Initializes a new <see cref="HmacSessionAuthenticator"/> with primary and optional rotated verification keys.</summary>
+   public HmacSessionAuthenticator(
+      HmacAuthOptions options,
+      TimeProvider? timeProvider = null,
+      ITokenRevocationStore? revocationStore = null)
+   {
+      ArgumentNullException.ThrowIfNull(options);
+      ArgumentException.ThrowIfNullOrWhiteSpace(options.SecretKey);
+
+      _primaryKey = Encoding.UTF8.GetBytes(options.SecretKey);
+      _timeProvider = timeProvider ?? TimeProvider.System;
+      _revocationStore = revocationStore;
+      _tokenCache = options.EnableVerifiedTokenCache
+         ? new VerifiedTokenCache(options.MaxCachedTokens)
+         : null;
+
+      var keys = new List<byte[]>(1 + options.PreviousSecretKeys.Length) { _primaryKey };
+
+      for (var i = 0; i < options.PreviousSecretKeys.Length; i++)
+      {
+         var prev = options.PreviousSecretKeys[i];
+
+         if (!string.IsNullOrWhiteSpace(prev))
+         {
+            keys.Add(Encoding.UTF8.GetBytes(prev));
+         }
+      }
+
+      _verificationKeys = [.. keys];
+   }
+
+   /// <inheritdoc />
+   public string IssueToken(PipelinePrincipal principal)
+   {
+      ArgumentNullException.ThrowIfNull(principal);
+
+      var expiresUnix = principal.ExpiresAtUtc.ToUnixTimeSeconds();
+      var rolesCsv = JoinEscapedCsv(principal.Roles.Span);
+      var scopesCsv = JoinEscapedCsv(principal.Scopes.Span);
+      var tokenId = string.IsNullOrWhiteSpace(principal.TokenId)
+         ? Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)
+         : principal.TokenId;
+
+      var payloadText = string.Create(
+         CultureInfo.InvariantCulture,
+         $"{EscapeField(principal.UserId)}|{EscapeField(principal.DisplayName)}|{EscapeField(principal.TenantId ?? string.Empty)}|{rolesCsv}|{scopesCsv}|{expiresUnix}|{EscapeField(tokenId)}");
+
+      var payloadByteCount = Encoding.UTF8.GetByteCount(payloadText);
+
+      if (payloadByteCount > MaxPayloadUtf8Bytes)
+      {
+         throw new ArgumentException($"Encoded principal payload ({payloadByteCount} bytes) exceeds maximum token size of {MaxPayloadUtf8Bytes} bytes.", nameof(principal));
+      }
+
+      using var payloadOwner = SpanOwner<byte>.Allocate(payloadByteCount);
+      var payloadSpan = payloadOwner.Span;
+      Encoding.UTF8.GetBytes(payloadText, payloadSpan);
+
+      Span<byte> mac = stackalloc byte[MacLength];
+      HMACSHA256.HashData(_primaryKey, payloadSpan, mac);
+
+      var encodedPayloadLen = Base64Url.GetEncodedLength(payloadByteCount);
+      var encodedMacLen = Base64Url.GetEncodedLength(MacLength);
+      var totalChars = encodedPayloadLen + 1 + encodedMacLen;
+
+      using var charOwner = SpanOwner<char>.Allocate(totalChars);
+      var dest = charOwner.Span;
+
+      var writtenPayload = Base64Url.EncodeToChars(payloadSpan, dest);
+      dest[writtenPayload] = '.';
+      var writtenMac = Base64Url.EncodeToChars(mac, dest[(writtenPayload + 1)..]);
+
+      CryptographicOperations.ZeroMemory(mac);
+      CryptographicOperations.ZeroMemory(payloadSpan);
+
+      return new string(dest[..(writtenPayload + 1 + writtenMac)]);
+   }
+
+   /// <inheritdoc />
+   public bool TryAuthenticate(ReadOnlySpan<char> token, [NotNullWhen(true)] out PipelinePrincipal? principal)
+   {
+      principal = null;
+      token = token.Trim();
+
+      if (token.IsEmpty)
+      {
+         return false;
+      }
+
+      if (_tokenCache is not null && _tokenCache.TryGet(token, out var cached))
+      {
+         if (cached.ExpiresAtUtc <= _timeProvider.GetUtcNow()
+            || (_revocationStore is not null && !string.IsNullOrEmpty(cached.TokenId) && _revocationStore.IsRevoked(cached.TokenId)))
+         {
+            _tokenCache.Remove(token);
+            return false;
+         }
+
+         principal = cached;
+         return true;
+      }
+
+      var dotIndex = token.IndexOf('.');
+
+      if (dotIndex <= 0 || dotIndex >= token.Length - 1)
+      {
+         return false;
+      }
+
+      var payloadChars = token[..dotIndex];
+      var macChars = token[(dotIndex + 1)..];
+
+      if (macChars.IndexOf('.') >= 0)
+      {
+         return false;
+      }
+
+      var maxMacBytes = Base64Url.GetMaxDecodedLength(macChars.Length);
+
+      if (maxMacBytes is < MacLength or > 64)
+      {
+         return false;
+      }
+
+      Span<byte> decodedMacBuf = stackalloc byte[64];
+
+      if (Base64Url.DecodeFromChars(macChars, decodedMacBuf, out _, out var macWritten) != OperationStatus.Done
+         || macWritten != MacLength)
+      {
+         return false;
+      }
+
+      var maxPayloadBytes = Base64Url.GetMaxDecodedLength(payloadChars.Length);
+
+      if (maxPayloadBytes is <= 0 or > MaxPayloadUtf8Bytes)
+      {
+         return false;
+      }
+
+      using var payloadOwner = SpanOwner<byte>.Allocate(maxPayloadBytes);
+
+      if (Base64Url.DecodeFromChars(payloadChars, payloadOwner.Span, out _, out var payloadLen) != OperationStatus.Done
+         || payloadLen <= 0)
+      {
+         return false;
+      }
+
+      var payloadBytes = payloadOwner.Span[..payloadLen];
+
+      if (!VerifySignatureConstantTime(payloadBytes, decodedMacBuf[..MacLength]))
+      {
+         return false;
+      }
+
+      var maxChars = Encoding.UTF8.GetMaxCharCount(payloadLen);
+      using var textOwner = SpanOwner<char>.Allocate(maxChars);
+      var charLen = Encoding.UTF8.GetChars(payloadBytes, textOwner.Span);
+      ReadOnlySpan<char> remaining = textOwner.Span[..charLen];
+
+      if (!TryReadSegment(ref remaining, out var userSpan)
+         || !TryReadSegment(ref remaining, out var nameSpan)
+         || !TryReadSegment(ref remaining, out var tenantSpan)
+         || !TryReadSegment(ref remaining, out var rolesSpan)
+         || !TryReadSegment(ref remaining, out var scopesSpan)
+         || !TryReadSegment(ref remaining, out var expSpan)
+         || remaining.IndexOf('|') >= 0)
+      {
+         return false;
+      }
+
+      var tokenIdSpan = remaining;
+
+      if (!long.TryParse(expSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out var expUnix)
+         || expUnix < MinUnixSeconds
+         || expUnix > MaxUnixSeconds)
+      {
+         return false;
+      }
+
+      var expiresAt = DateTimeOffset.FromUnixTimeSeconds(expUnix);
+
+      if (expiresAt <= _timeProvider.GetUtcNow())
+      {
+         return false;
+      }
+
+      var tokenId = UnescapeSpan(tokenIdSpan);
+
+      if (_revocationStore is not null && !string.IsNullOrEmpty(tokenId) && _revocationStore.IsRevoked(tokenId))
+      {
+         return false;
+      }
+
+      var userId = UnescapeSpan(userSpan);
+
+      if (string.IsNullOrWhiteSpace(userId))
+      {
+         return false;
+      }
+
+      var displayName = UnescapeSpan(nameSpan);
+      var tenantId = tenantSpan.IsEmpty ? null : UnescapeSpan(tenantSpan);
+      var roles = SplitEscapedCsv(rolesSpan);
+      var scopes = SplitEscapedCsv(scopesSpan);
+
+      principal = new PipelinePrincipal(userId, displayName, tenantId, roles, scopes, expiresAt, tokenId);
+      _tokenCache?.Set(token, principal, _timeProvider.GetUtcNow());
+      return true;
+   }
+
+   /// <summary>Zeroes retained signing key buffers on disposal.</summary>
+   public void Dispose()
+   {
+      for (var i = 0; i < _verificationKeys.Length; i++)
+      {
+         CryptographicOperations.ZeroMemory(_verificationKeys[i]);
+      }
+   }
+
+   private bool VerifySignatureConstantTime(ReadOnlySpan<byte> payloadBytes, ReadOnlySpan<byte> candidateMac)
+   {
+      Span<byte> expectedMac = stackalloc byte[MacLength];
+
+      try
+      {
+         for (var i = 0; i < _verificationKeys.Length; i++)
+         {
+            HMACSHA256.HashData(_verificationKeys[i], payloadBytes, expectedMac);
+
+            if (CryptographicOperations.FixedTimeEquals(candidateMac, expectedMac))
+            {
+               return true;
+            }
+         }
+
+         return false;
+      }
+      finally
+      {
+         CryptographicOperations.ZeroMemory(expectedMac);
+      }
+   }
+
+   private static bool TryReadSegment(ref ReadOnlySpan<char> source, out ReadOnlySpan<char> segment)
+   {
+      var idx = source.IndexOf('|');
+
+      if (idx < 0)
+      {
+         segment = default;
+         return false;
+      }
+
+      segment = source[..idx];
+      source = source[(idx + 1)..];
+      return true;
+   }
+
+   private static string JoinEscapedCsv(ReadOnlySpan<string> items)
+   {
+      if (items.IsEmpty)
+      {
+         return string.Empty;
+      }
+
+      if (items.Length == 1)
+      {
+         return EscapeCsvItem(items[0]);
+      }
+
+      var sb = new StringBuilder(items.Length * 12);
+
+      for (var i = 0; i < items.Length; i++)
+      {
+         if (i > 0)
+         {
+            sb.Append(',');
+         }
+
+         sb.Append(EscapeCsvItem(items[i]));
+      }
+
+      return sb.ToString();
+   }
+
+   private static string[] SplitEscapedCsv(ReadOnlySpan<char> raw)
+   {
+      if (raw.IsEmpty)
+      {
+         return [];
+      }
+
+      var count = 1;
+
+      for (var i = 0; i < raw.Length; i++)
+      {
+         if (raw[i] == ',')
+         {
+            count++;
+         }
+      }
+
+      var result = new string[count];
+      var filled = 0;
+
+      while (!raw.IsEmpty)
+      {
+         var comma = raw.IndexOf(',');
+         ReadOnlySpan<char> part;
+
+         if (comma >= 0)
+         {
+            part = raw[..comma].Trim();
+            raw = raw[(comma + 1)..];
+         }
+         else
+         {
+            part = raw.Trim();
+            raw = default;
+         }
+
+         if (!part.IsEmpty)
+         {
+            result[filled++] = UnescapeCsvItem(part);
+         }
+      }
+
+      return filled == result.Length ? result : result[..filled];
+   }
+
+   private static string EscapeField(string value)
+   {
+      if (value.IndexOf('%') < 0 && value.IndexOf('|') < 0)
+      {
+         return value;
+      }
+
+      return value.Replace("%", "%25", StringComparison.Ordinal).Replace("|", "%7C", StringComparison.Ordinal);
+   }
+
+   private static string EscapeCsvItem(string value)
+   {
+      if (value.IndexOf('%') < 0 && value.IndexOf('|') < 0 && value.IndexOf(',') < 0)
+      {
+         return value;
+      }
+
+      return value
+         .Replace("%", "%25", StringComparison.Ordinal)
+         .Replace("|", "%7C", StringComparison.Ordinal)
+         .Replace(",", "%2C", StringComparison.Ordinal);
+   }
+
+   private static string UnescapeSpan(ReadOnlySpan<char> span)
+   {
+      if (span.IsEmpty)
+      {
+         return string.Empty;
+      }
+
+      var s = new string(span);
+
+      if (span.IndexOf('%') < 0)
+      {
+         return s;
+      }
+
+      return s.Replace("%7C", "|", StringComparison.Ordinal).Replace("%25", "%", StringComparison.Ordinal);
+   }
+
+   private static string UnescapeCsvItem(ReadOnlySpan<char> span)
+   {
+      if (span.IsEmpty)
+      {
+         return string.Empty;
+      }
+
+      var s = new string(span);
+
+      if (span.IndexOf('%') < 0)
+      {
+         return s;
+      }
+
+      return s
+         .Replace("%2C", ",", StringComparison.Ordinal)
+         .Replace("%7C", "|", StringComparison.Ordinal)
+         .Replace("%25", "%", StringComparison.Ordinal);
+   }
+}
