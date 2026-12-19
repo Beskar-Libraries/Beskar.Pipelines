@@ -1,0 +1,58 @@
+# Pipeline Model & Source Generator
+
+`Beskar.Pipelines` compiles every handler's stage chain into a sealed struct-continuation executor (`__Exec_N`) at build time — zero runtime reflection, zero delegate chains, and zero overhead for stages a request does not opt into.
+
+## Request & Handler Contracts
+
+| Contract | Handler | Dispatch Method |
+| :--- | :--- | :--- |
+| `ICommand<TResponse>` | `ICommandHandler<TCommand, TResponse>` | `dispatcher.SendAsync(cmd, transport, ct)` |
+| `IQuery<TResponse>` | `IQueryHandler<TQuery, TResponse>` | `dispatcher.SendAsync(query, transport, ct)` |
+| `IStreamQuery<TItem>` | `IStreamQueryHandler<TQuery, TItem>` | `dispatcher.StreamAsync(query, transport, ct)` |
+| `IEvent` | `IEventHandler<TEvent>` (0..N handlers) | `dispatcher.PublishAsync` / `PublishParallelAsync` |
+
+Mark stateless handlers with `[PipelineHandler(ServiceLifetime.Singleton)]` to inject them directly into `__Exec_N` with zero per-call DI lookup (default is `Scoped`).
+
+## Named, Raw & Custom Pipelines
+
+* `[Pipeline("admin")]` assigns a request to a named pipeline (default `"default"`). Stages restrict scope via `[PipelineStage(order, Pipelines = ["admin"])]` or `ExcludedPipelines = ["public"]`.
+* `[RawPipeline]` strips all default global stages (`Metrics`, `Correlation`, `Language`, `ExceptionHandling`) while still honoring explicitly opted-in attributes/interfaces — useful for ultra-low-latency probes (`~41 ns / 0 B`).
+* `[SkipPipelineStage(typeof(RateLimitStage<,>))]` excludes a single stage for one request at compile time.
+
+## Custom Stages
+
+Declare an open-generic class implementing `IPipelineStage<TRequest, TResponse>` with `[PipelineStage(order)]`. The source generator discovers and registers it automatically:
+
+```csharp
+[PipelineStage(30)]
+public sealed class ServerTimingStage<TRequest, TResponse>(TimeProvider clock)
+   : IPipelineStage<TRequest, TResponse>
+{
+   public async ValueTask<TResponse> ExecuteAsync<TNext>(
+      TRequest request,
+      PipelineContext context,
+      TNext next,
+      CancellationToken ct)
+      where TNext : struct, IPipelineNext<TRequest, TResponse>
+   {
+      var start = clock.GetTimestamp();
+      var response = await next.InvokeAsync(request, context, ct).ConfigureAwait(false);
+      context.Transport.SetResponseMetadata("Server-Timing", $"pipeline;dur={clock.GetElapsedTime(start).TotalMilliseconds:F3}");
+      return response;
+   }
+}
+```
+
+## Generated Output & Diagnostics
+
+`Beskar.Pipelines.Generator` (`netstandard2.0`, self-contained) emits:
+* `GeneratedPipelineDispatcherExtensions` — strongly-typed `SendAsync`, `StreamAsync`, `PublishAsync`, `PublishParallelAsync`, and static pre-allocated policy fields.
+* `GeneratedPipelineBuilderExtensions.AddGeneratedPipelineHandlers()` — DI registrations for handlers, executors, and custom stages.
+* `GeneratedPipelineEndpointRouteBuilderExtensions.MapGeneratedPipelineEndpoints(...)` — emitted automatically when `Beskar.Pipelines.AspNetCore` is referenced and `[HttpEndpoint]` attributes are present.
+
+| Diagnostic | Meaning |
+| :--- | :--- |
+| `BP0001` | Duplicate command, query, or stream handler registered for the same request type. |
+| `BP0002` | `[PipelineStage]` applied to a type that is abstract, wrong arity, or does not implement `IPipelineStage<,>`. |
+| `BP0003` | Handler class is abstract or open-generic. |
+| `BP0004` | Request opts into a stage whose response constraint (e.g. `IPipelineFailureFactory<T>`) is not satisfied by `TResponse`. |
