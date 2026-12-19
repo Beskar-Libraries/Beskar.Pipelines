@@ -139,7 +139,7 @@ public static class AcceptLanguageParser
             var valueSpan = token[2..].Trim();
 
             if (double.TryParse(valueSpan, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var parsed)
-                && parsed is >= 0.0 and <= 1.0)
+               && parsed is >= 0.0 and <= 1.0)
             {
                quality = parsed;
                return true;

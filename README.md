@@ -141,9 +141,9 @@ var result = await dispatcher.SendAsync(new CreateOrderCommand("BESKAR-INGOT", 2
 `Beskar.Pipelines.Generator` targets `netstandard2.0` (self-contained, zero unpackaged runtime dependencies) and runs automatically when you reference `Beskar.Pipelines`.
 
 For your assembly it generates:
-- `GeneratedPipelineDispatcherExtensions` — strongly-typed `SendAsync`, `StreamAsync`, `PublishAsync`, `PublishParallelAsync`, closed struct-continuation executors (`__Exec_N`), and static pre-allocated policy objects.
-- `GeneratedPipelineBuilderExtensions.AddGeneratedPipelineHandlers()` — registers handlers (honoring `[PipelineHandler(ServiceLifetime.*)]`), compiled executors, and custom `[PipelineStage]` types.
-- `GeneratedPipelineEndpointRouteBuilderExtensions.MapGeneratedPipelineEndpoints(...)` — emits zero-reflection ASP.NET Core routes, on-demand parameter binding (`[FromRouteParam]`, `[FromQueryParam]`, `[FromHeaderParam]`, `[FromCookieParam]`), raw `PipeReader`/`PipeWriter` endpoints, and SSE streams whenever `Beskar.Pipelines.AspNetCore` is referenced.
+- `<Assembly>PipelineDispatcherExtensions` — `public` strongly-typed `SendAsync` and `StreamAsync` extensions for public contracts (keeping internal contracts `internal`), closed struct-continuation executors, and compile-time `IPipelineEventInvoker<TEvent>` classes for zero-reflection cross-assembly `PublishAsync` / `PublishParallelAsync`.
+- `Add<Assembly>PipelineHandlers()` (plus internal `AddGeneratedPipelineHandlers()` alias) — registers handlers (honoring `[PipelineHandler(ServiceLifetime.*)]`), compiled executors, idempotent cross-assembly event invokers, and custom `[PipelineStage]` types for multi-assembly modular monolith composition.
+- `Map<Assembly>PipelineEndpoints(...)` (plus internal `MapGeneratedPipelineEndpoints(...)` alias) — emits zero-reflection ASP.NET Core routes, on-demand parameter binding (`[FromRouteParam]`, `[FromQueryParam]`, `[FromHeaderParam]`, `[FromCookieParam]`), raw `PipeReader`/`PipeWriter` endpoints, and SSE streams whenever `Beskar.Pipelines.AspNetCore` is referenced.
 - Automatic discovery of optional `FeatureGateStage` (`310`) and `AuditStage` (`480`) when their adapters are referenced.
 - Compile-time diagnostics **`BP0001`–`BP0004`** catching duplicate handlers, invalid `[PipelineStage]` declarations, abstract/generic handlers, and missing response contracts.
 

@@ -43,12 +43,31 @@ public sealed class ServerTimingStage<TRequest, TResponse>(TimeProvider clock)
 }
 ```
 
+## Multi-Assembly Modular Monoliths
+
+Each assembly with handlers emits public, assembly-named extensions alongside its internal `AddGeneratedPipelineHandlers()` / `MapGeneratedPipelineEndpoints()` aliases so a host assembly can compose multiple modules cleanly with zero naming collisions:
+
+```csharp
+builder.Services
+   .AddBeskarPipelines()
+   .AddOrdersModulePipelineHandlers()
+   .AddBillingModulePipelineHandlers()
+   .AddGeneratedPipelineHandlers();
+
+app.MapOrdersModulePipelineEndpoints(OrdersJsonContext.Default);
+app.MapBillingModulePipelineEndpoints(BillingJsonContext.Default);
+```
+
+* Public commands/queries/stream queries emit `public` `SendAsync`/`StreamAsync` extensions even when their handler classes remain `internal`.
+* Internal requests stay in the assembly's `internal` extension class (no `CS0051`).
+* `dispatcher.PublishAsync` / `PublishParallelAsync` aggregate compile-time `IPipelineEventInvoker<TEvent>` registrations across every loaded assembly and deduplicate `[DistributedEvent]` bridge publishes automatically.
+
 ## Generated Output & Diagnostics
 
 `Beskar.Pipelines.Generator` (`netstandard2.0`, self-contained) emits:
-* `GeneratedPipelineDispatcherExtensions` — strongly-typed `SendAsync`, `StreamAsync`, `PublishAsync`, `PublishParallelAsync`, and static pre-allocated policy fields.
-* `GeneratedPipelineBuilderExtensions.AddGeneratedPipelineHandlers()` — DI registrations for handlers, executors, and custom stages.
-* `GeneratedPipelineEndpointRouteBuilderExtensions.MapGeneratedPipelineEndpoints(...)` — emitted automatically when `Beskar.Pipelines.AspNetCore` is referenced and `[HttpEndpoint]` attributes are present.
+* `<Assembly>PipelineDispatcherExtensions` (public for public contracts; `GeneratedPipelineDispatcherExtensions` for internal contracts) + compiled struct-continuation executors and `IPipelineEventInvoker<TEvent>` classes.
+* `<Assembly>PipelineBuilderExtensions.Add<Assembly>PipelineHandlers()` + internal `AddGeneratedPipelineHandlers()` alias.
+* `<Assembly>PipelineEndpointRouteBuilderExtensions.Map<Assembly>PipelineEndpoints(...)` + internal `MapGeneratedPipelineEndpoints(...)` alias when `Beskar.Pipelines.AspNetCore` is referenced and `[HttpEndpoint]` attributes are present.
 
 | Diagnostic | Meaning |
 | :--- | :--- |
