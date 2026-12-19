@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <OutputType>Exe</OutputType>
+      <IsPackable>false</IsPackable>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.Pipelines.Contracts\Beskar.Pipelines.Contracts.csproj" />
+      <ProjectReference Include="..\..\Core\Beskar.Pipelines\Beskar.Pipelines.csproj" />
+      <ProjectReference Include="..\..\Adapters\Beskar.Pipelines.Mqtt\Beskar.Pipelines.Mqtt.csproj" />
+      <ProjectReference Include="..\..\Adapters\Beskar.Pipelines.Audit\Beskar.Pipelines.Audit.csproj" />
+      <ProjectReference Include="..\..\Adapters\Beskar.Pipelines.FeatureFlags\Beskar.Pipelines.FeatureFlags.csproj" />
+      <ProjectReference Include="..\..\Generators\Beskar.Pipelines.Generator\Beskar.Pipelines.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="Beskar.Networking.Transports.Memory" />
+   </ItemGroup>
+
+</Project>
