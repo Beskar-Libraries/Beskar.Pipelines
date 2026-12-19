@@ -1,0 +1,48 @@
+using Microsoft.CodeAnalysis;
+
+namespace Beskar.Pipelines.Generator;
+
+public sealed partial class PipelineGenerator
+{
+   private const string DiagnosticCategory = "Beskar.Pipelines";
+
+   private static readonly DiagnosticDescriptor DuplicateHandlerRule = new(
+      id: "BP0001",
+      title: "Duplicate command or query handler",
+      messageFormat: "Request type '{0}' is handled by multiple handlers ('{1}' and '{2}'). Only one command or query handler is allowed per request type.",
+      category: DiagnosticCategory,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true);
+
+   private static readonly DiagnosticDescriptor InvalidStageDeclarationRule = new(
+      id: "BP0002",
+      title: "Invalid [PipelineStage] declaration",
+      messageFormat: "Type '{0}' decorated with [PipelineStage] must be a non-abstract class with 2 type parameters implementing IPipelineStage<TRequest, TResponse>",
+      category: DiagnosticCategory,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true);
+
+   private static readonly DiagnosticDescriptor InvalidHandlerDeclarationRule = new(
+      id: "BP0003",
+      title: "Invalid pipeline handler declaration",
+      messageFormat: "Handler type '{0}' must be a concrete, non-abstract, non-generic class",
+      category: DiagnosticCategory,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true);
+
+   private static readonly DiagnosticDescriptor MissingResponseContractRule = new(
+      id: "BP0004",
+      title: "Response type does not satisfy required stage contract",
+      messageFormat: "Request '{0}' requires stage '{1}', but response type '{2}' does not satisfy its response contract constraint (for example, PipelineResult<T>)",
+      category: DiagnosticCategory,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true);
+
+   private static readonly Dictionary<string, DiagnosticDescriptor> DiagnosticDescriptors = new(StringComparer.Ordinal)
+   {
+      [DuplicateHandlerRule.Id] = DuplicateHandlerRule,
+      [InvalidStageDeclarationRule.Id] = InvalidStageDeclarationRule,
+      [InvalidHandlerDeclarationRule.Id] = InvalidHandlerDeclarationRule,
+      [MissingResponseContractRule.Id] = MissingResponseContractRule
+   };
+}
