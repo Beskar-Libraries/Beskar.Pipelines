@@ -286,4 +286,34 @@ public sealed class FeatureFlagsEdgeCasesAndPrecedenceTests
       await Assert.That(passRes.IsSuccess).IsTrue();
       await Assert.That(passRes.Value).IsEqualTo(9);
    }
+
+   [Test]
+   public async Task FeatureGateKillSwitchUnavailableIsNeverAmplifiedByRetryStage()
+   {
+      var blockedEvaluations = 0;
+      var store = new InMemoryFlagStore();
+      await store.SetAsync(FlagDefinition.CreateBoolean("kill.retry", enabled: false));
+
+      var evaluator = new FlagEvaluator(store);
+      var services = new ServiceCollection();
+      services
+         .AddBeskarPipelines()
+         .UseFeatureFlags(evaluator, o => o.OnGateBlocked = (_, _, _) => Interlocked.Increment(ref blockedEvaluations))
+         .AddGeneratedPipelineHandlers();
+
+      await using var provider = services.BuildServiceProvider(new ServiceProviderOptions
+      {
+         ValidateOnBuild = true,
+         ValidateScopes = true
+      });
+
+      await using var scope = provider.CreateAsyncScope();
+      var dispatcher = scope.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
+
+      var result = await dispatcher.SendAsync(new KillSwitchRetryCommand(), new InMemoryTransportContext());
+
+      await Assert.That(result.Error.Kind).IsEqualTo(PipelineErrorKind.Unavailable);
+      await Assert.That(result.Error.Code).IsEqualTo("custom.maint");
+      await Assert.That(blockedEvaluations).IsEqualTo(1);
+   }
 }

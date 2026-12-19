@@ -2,6 +2,8 @@ using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
 using Beskar.Pipelines.DependencyInjection;
+using Beskar.Pipelines.Dispatch;
+using Beskar.Pipelines.Stages;
 using Beskar.Pipelines.Tests.Fixtures;
 using Beskar.Pipelines.Transports;
 using Microsoft.Extensions.DependencyInjection;
@@ -355,6 +357,91 @@ public sealed class StageCombinationsAndOrderingTests
       var thrown = await d3.SendAsync(new TestRetryExhaustionCommand("throw"), new InMemoryTransportContext());
       await Assert.That(thrown.Error.Kind).IsEqualTo(PipelineErrorKind.Unexpected);
       await Assert.That(h3.Attempts).IsEqualTo(1);
+   }
+
+   [Test]
+   public async Task IdempotencyPayloadFingerprintDetectsMismatchForValidatedAndKeyableCommands()
+   {
+      var clock = new ManualTimeProvider();
+      await using var provider = BuildProvider(clock);
+      await using var scope = provider.CreateAsyncScope();
+      var dispatcher = scope.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
+
+      var first = await dispatcher.SendAsync(
+         new TestValidatedIdempotentCommand("SKU-1", 2),
+         new InMemoryTransportContext(remoteAddress: "10.0.0.1").WithMetadata("Idempotency-Key", "fp-key-1"));
+      var samePayload = await dispatcher.SendAsync(
+         new TestValidatedIdempotentCommand("SKU-1", 2),
+         new InMemoryTransportContext(remoteAddress: "10.0.0.1").WithMetadata("Idempotency-Key", "fp-key-1"));
+      var differentPayload = await dispatcher.SendAsync(
+         new TestValidatedIdempotentCommand("SKU-1", 99),
+         new InMemoryTransportContext(remoteAddress: "10.0.0.1").WithMetadata("Idempotency-Key", "fp-key-1"));
+
+      await Assert.That(first.IsSuccess).IsTrue();
+      await Assert.That(samePayload.IsSuccess).IsTrue();
+      await Assert.That(samePayload.Value).IsEqualTo("SKU-1:2");
+      await Assert.That(differentPayload.Error.Kind).IsEqualTo(PipelineErrorKind.Conflict);
+      await Assert.That(differentPayload.Error.Code).IsEqualTo("idempotency.payload_mismatch");
+
+      var keyableFirst = await dispatcher.SendAsync(
+         new TestKeyableIdempotentCommand("acct-1", 10m),
+         new InMemoryTransportContext(remoteAddress: "10.0.0.1").WithMetadata("Idempotency-Key", "fp-key-2"));
+      var keyableMismatch = await dispatcher.SendAsync(
+         new TestKeyableIdempotentCommand("acct-1", 500m),
+         new InMemoryTransportContext(remoteAddress: "10.0.0.1").WithMetadata("Idempotency-Key", "fp-key-2"));
+
+      await Assert.That(keyableFirst.IsSuccess).IsTrue();
+      await Assert.That(keyableMismatch.Error.Kind).IsEqualTo(PipelineErrorKind.Conflict);
+      await Assert.That(keyableMismatch.Error.Code).IsEqualTo("idempotency.payload_mismatch");
+   }
+
+   [Test]
+   public async Task RetryStageSkipsBulkheadRejectionsAndAppliesBoundedJitter()
+   {
+      var clock = new ManualTimeProvider();
+      await using var provider = BuildProvider(clock);
+
+      await using var s1 = provider.CreateAsyncScope();
+      await using var s2 = provider.CreateAsyncScope();
+      var d1 = s1.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
+      var d2 = s2.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
+
+      var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+      var held = d1.SendAsync(new TestRetryBulkheadCommand(started, release), new InMemoryTransportContext()).AsTask();
+      await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+      var rejected = await d2.SendAsync(new TestRetryBulkheadCommand(), new InMemoryTransportContext());
+
+      await Assert.That(rejected.Error.Kind).IsEqualTo(PipelineErrorKind.Unavailable);
+      await Assert.That(rejected.Error.Code).IsEqualTo("pipeline.concurrency_exceeded");
+
+      release.TrySetResult();
+      await held;
+
+      var jitterStage = new RetryStage<TestRetryExhaustionCommand, PipelineResult<int>>(
+         clock,
+         jitterProvider: static maxExclusive => maxExclusive - 1);
+
+      var ctx = new PipelineContext();
+      ctx.Initialize(new InMemoryTransportContext(), 0);
+      ctx.RetryPolicy = new RetryPolicy(2, 100);
+
+      var handler = new TestRetryExhaustionHandler();
+      var next = new CommandHandlerInvoker<TestRetryExhaustionCommand, PipelineResult<int>>(handler);
+
+      var pending = jitterStage.ExecuteAsync(new TestRetryExhaustionCommand("always-unavailable"), ctx, next, CancellationToken.None).AsTask();
+      await Assert.That(handler.Attempts).IsEqualTo(1);
+
+      clock.Advance(TimeSpan.FromMilliseconds(124));
+      await Assert.That(handler.Attempts).IsEqualTo(1);
+
+      clock.Advance(TimeSpan.FromMilliseconds(1));
+      var done = await pending;
+
+      await Assert.That(done.Error.Kind).IsEqualTo(PipelineErrorKind.Unavailable);
+      await Assert.That(handler.Attempts).IsEqualTo(2);
    }
 
    [Test]

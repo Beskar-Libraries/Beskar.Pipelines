@@ -86,8 +86,24 @@ public sealed class TransportAndPipeStreamingTests
       await Assert.That(result.Value).IsEqualTo(payload.Length);
       await Assert.That(ws.TransportName).IsEqualTo("websocket");
       await Assert.That(ws.TryGetFeature<ICookieTransport>(out _)).IsFalse();
-      await Assert.That(ws.PushedFrames.Count).IsEqualTo(1);
+      await Assert.That(ws.PushedFrames.Count).IsEqualTo(0);
       await Assert.That(pushedEvents.SequenceEqual(["progress"])).IsTrue();
+
+      var recordingWs = new WebSocketTransportContext(
+         "10.0.0.5",
+         "ws-corr-2",
+         (name, _, _) =>
+         {
+            pushedEvents.Add(name);
+            return ValueTask.CompletedTask;
+         },
+         recordPushedFrames: true);
+
+      await recordingWs.PushAsync("progress-rec", Encoding.UTF8.GetBytes("100%"));
+      await Assert.That(recordingWs.PushedFrames.Count).IsEqualTo(1);
+
+      recordingWs.Reset();
+      await Assert.That(recordingWs.PushedFrames.Count).IsEqualTo(0);
 
       ws.Reset();
 

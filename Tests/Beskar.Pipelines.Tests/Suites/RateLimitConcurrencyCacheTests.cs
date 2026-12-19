@@ -150,4 +150,75 @@ public sealed class RateLimitConcurrencyCacheTests
 
       await Assert.That(afterAbandon).IsEqualTo(IdempotencyAcquireResult.Acquired);
    }
+
+   [Test]
+   public async Task FixedWindowRateLimiterPreservesExhaustedBucketsAndFailsClosedUnderFlood()
+   {
+      var clock = new ManualTimeProvider();
+      var limiter = new FixedWindowRateLimiter(clock, maxTrackedKeys: 64);
+
+      await Assert.That(limiter.TryAcquire("login", "attacker", 1, 60, out _, out _)).IsTrue();
+      await Assert.That(limiter.TryAcquire("login", "attacker", 1, 60, out _, out _)).IsFalse();
+
+      for (var i = 0; i < 200; i++)
+      {
+         limiter.TryAcquire("login", string.Create(CultureInfo.InvariantCulture, $"normal-{i}"), 5, 60, out _, out _);
+      }
+
+      await Assert.That(limiter.TryAcquire("login", "attacker", 1, 60, out _, out _)).IsFalse();
+
+      var saturated = new FixedWindowRateLimiter(clock, maxTrackedKeys: 64);
+
+      for (var i = 0; i < 64; i++)
+      {
+         await Assert.That(saturated.TryAcquire("tight", string.Create(CultureInfo.InvariantCulture, $"ex-{i}"), 1, 60, out _, out _)).IsTrue();
+      }
+
+      var overflowAllowed = saturated.TryAcquire("tight", "ex-overflow", 1, 60, out var rem, out var retryAfter);
+
+      await Assert.That(overflowAllowed).IsFalse();
+      await Assert.That(rem).IsEqualTo(0);
+      await Assert.That(retryAfter).IsGreaterThanOrEqualTo(1);
+      await Assert.That(saturated.TrackedKeyCount).IsLessThanOrEqualTo(64);
+      await Assert.That(saturated.TryAcquire("tight", "ex-0", 1, 60, out _, out _)).IsFalse();
+
+      clock.Advance(TimeSpan.FromSeconds(61));
+
+      await Assert.That(saturated.TryAcquire("tight", "ex-overflow", 1, 60, out _, out _)).IsTrue();
+   }
+
+   [Test]
+   public async Task IdempotencyStoreLeaseTokenPreventsStaleCompleteAndAbandonFromStealingActiveClaim()
+   {
+      var clock = new ManualTimeProvider();
+      var store = new InMemoryIdempotencyStore(clock, maxEntries: 64);
+
+      var r1 = store.TryAcquire<string>("k-race", TimeSpan.FromSeconds(10), "fp-a", out var lease1, out _);
+      await Assert.That(r1).IsEqualTo(IdempotencyAcquireResult.Acquired);
+
+      clock.Advance(TimeSpan.FromSeconds(11));
+
+      var r2 = store.TryAcquire<string>("k-race", TimeSpan.FromSeconds(30), "fp-a", out var lease2, out _);
+      await Assert.That(r2).IsEqualTo(IdempotencyAcquireResult.Acquired);
+      await Assert.That(lease2).IsNotEqualTo(lease1);
+
+      store.Abandon("k-race", lease1);
+
+      var stillInProgress = store.TryAcquire<string>("k-race", TimeSpan.FromSeconds(30), "fp-a", out _, out _);
+      await Assert.That(stillInProgress).IsEqualTo(IdempotencyAcquireResult.InProgress);
+
+      store.Complete("k-race", lease1, "stale-result", TimeSpan.FromSeconds(30));
+
+      var stillInProgressAfterStaleComplete = store.TryAcquire<string>("k-race", TimeSpan.FromSeconds(30), "fp-a", out _, out _);
+      await Assert.That(stillInProgressAfterStaleComplete).IsEqualTo(IdempotencyAcquireResult.InProgress);
+
+      store.Complete("k-race", lease2, "fresh-result", TimeSpan.FromSeconds(30));
+
+      var replayed = store.TryAcquire<string>("k-race", TimeSpan.FromSeconds(30), "fp-a", out _, out var cached);
+      await Assert.That(replayed).IsEqualTo(IdempotencyAcquireResult.Replayed);
+      await Assert.That(cached).IsEqualTo("fresh-result");
+
+      var mismatch = store.TryAcquire<string>("k-race", TimeSpan.FromSeconds(30), "fp-b", out _, out _);
+      await Assert.That(mismatch).IsEqualTo(IdempotencyAcquireResult.PayloadMismatch);
+   }
 }
