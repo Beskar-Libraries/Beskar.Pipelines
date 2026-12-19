@@ -48,5 +48,5 @@ public async ValueTask<PipelineResult<long>> HandleAsync(
 
 ## WebSockets & In-Memory Testing
 
-* **`WebSocketTransportContext`**: Adapts `System.Net.WebSockets.WebSocket` to `ITransportContext`, `IInputPipeTransport`, `IOutputPipeTransport`, and `IStreamPushTransport`, allowing existing auth, validation, rate-limit, and streaming handlers to run unchanged over WebSockets.
+* **`WebSocketTransportContext`**: Adapts `System.Net.WebSockets.WebSocket` to `ITransportContext`, `IInputPipeTransport`, `IOutputPipeTransport`, and `IStreamPushTransport`, allowing existing auth, validation, rate-limit, and streaming handlers to run unchanged over WebSockets. When a live `pushCallback` is provided, frames are forwarded without buffering in `PushedFrames` unless `recordPushedFrames: true` is passed.
 * **`InMemoryTransportContext`**: Reusable test/CLI transport with fluent `.WithMetadata(...)`, `.WithCookie(...)`, `.WithFormField(...)`, `.WithFormFile(...)`, `.WithInputPipe(...)`, `.WithOutputPipe(...)`, and `.Reset()` helpers.

@@ -14,6 +14,7 @@ public sealed class WebSocketTransportContext : ITransportContext, IStreamPushTr
    private readonly List<PushedFrame> _pushedFrames = [];
 
    private readonly Func<string, ReadOnlyMemory<byte>, CancellationToken, ValueTask>? _pushCallback;
+   private readonly bool _recordPushedFrames;
 
    private PipeReader? _inputPipe;
    private PipeWriter? _outputPipe;
@@ -22,11 +23,13 @@ public sealed class WebSocketTransportContext : ITransportContext, IStreamPushTr
    public WebSocketTransportContext(
       string? remoteAddress = null,
       string correlationId = "",
-      Func<string, ReadOnlyMemory<byte>, CancellationToken, ValueTask>? pushCallback = null)
+      Func<string, ReadOnlyMemory<byte>, CancellationToken, ValueTask>? pushCallback = null,
+      bool? recordPushedFrames = null)
    {
       RemoteAddress = remoteAddress;
       CorrelationId = correlationId;
       _pushCallback = pushCallback;
+      _recordPushedFrames = recordPushedFrames ?? (pushCallback is null);
    }
 
    /// <inheritdoc />
@@ -149,7 +152,11 @@ public sealed class WebSocketTransportContext : ITransportContext, IStreamPushTr
    /// <inheritdoc />
    public ValueTask PushAsync(string eventName, ReadOnlyMemory<byte> payload, CancellationToken ct = default)
    {
-      _pushedFrames.Add(new PushedFrame(eventName, payload.ToArray()));
+      if (_recordPushedFrames)
+      {
+         _pushedFrames.Add(new PushedFrame(eventName, payload.ToArray()));
+      }
+
       return _pushCallback is not null
          ? _pushCallback(eventName, payload, ct)
          : ValueTask.CompletedTask;

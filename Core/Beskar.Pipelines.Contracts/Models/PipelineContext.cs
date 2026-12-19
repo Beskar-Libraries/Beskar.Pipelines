@@ -66,6 +66,9 @@ public sealed class PipelineContext
    /// <summary>Request-scoped <see cref="IServiceProvider"/> for the active dispatch, enabling singleton stages to resolve request-scoped services such as an EF Core <c>DbContext</c>.</summary>
    public IServiceProvider? RequestServices { get; set; }
 
+   /// <summary>When set to <see langword="true"/> by a stage or handler (for example bulkhead overload or feature kill switch), suppresses automatic retries in <c>RetryStage</c>.</summary>
+   public bool SuppressRetry { get; set; }
+
    /// <summary>Stores a custom per-request item shared across stages and handlers (lazily allocated only on first write).</summary>
    public void SetItem<T>(string key, T value)
    {
@@ -137,6 +140,7 @@ public sealed class PipelineContext
       TimeoutMilliseconds = null;
       RequestName = string.Empty;
       RequestServices = null;
+      SuppressRetry = false;
 
       if (_items is not null)
       {

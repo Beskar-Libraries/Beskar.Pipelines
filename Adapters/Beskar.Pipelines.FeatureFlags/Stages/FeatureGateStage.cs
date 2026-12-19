@@ -71,6 +71,8 @@ public sealed class FeatureGateStage<TRequest, TResponse> : IPipelineStage<TRequ
 
          if (!evaluation.Value)
          {
+            context.SuppressRetry = true;
+
             if (_options.WriteBlockedReasonHeader && !string.IsNullOrEmpty(_options.BlockedReasonHeaderName))
             {
                context.Transport.SetResponseMetadata(_options.BlockedReasonHeaderName, evaluation.Reason.ToFastString());

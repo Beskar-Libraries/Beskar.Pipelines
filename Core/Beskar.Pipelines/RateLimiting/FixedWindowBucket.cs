@@ -6,6 +6,7 @@ internal sealed class FixedWindowBucket
 
    private long _windowStartSeconds = long.MinValue;
    private int _windowSeconds;
+   private int _permits;
    private int _count;
 
    public bool IsExpired(long nowSeconds)
@@ -13,6 +14,16 @@ internal sealed class FixedWindowBucket
       lock (_lock)
       {
          return _windowStartSeconds != long.MinValue && (nowSeconds - _windowStartSeconds) >= _windowSeconds;
+      }
+   }
+
+   public bool IsExhausted(long nowSeconds)
+   {
+      lock (_lock)
+      {
+         return _windowStartSeconds != long.MinValue
+            && (nowSeconds - _windowStartSeconds) < _windowSeconds
+            && _count >= _permits;
       }
    }
 
@@ -31,6 +42,8 @@ internal sealed class FixedWindowBucket
             _windowSeconds = windowSeconds;
             _count = 0;
          }
+
+         _permits = permits;
 
          if (_count < permits)
          {

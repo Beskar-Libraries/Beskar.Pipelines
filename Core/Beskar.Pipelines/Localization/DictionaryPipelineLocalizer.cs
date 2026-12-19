@@ -34,6 +34,7 @@ public sealed class DictionaryPipelineLocalizer : IPipelineLocalizer
             ["idempotency.key_required"] = "An Idempotency-Key header is required for this operation.",
             ["idempotency.invalid_key"] = "The Idempotency-Key header is invalid or exceeds the maximum length.",
             ["idempotency.in_progress"] = "A request with this Idempotency-Key is already in progress.",
+            ["idempotency.payload_mismatch"] = "This Idempotency-Key was already used with a different request payload.",
             ["pipeline.concurrency_exceeded"] = "The server is temporarily busy. Please retry shortly.",
             ["feature.disabled"] = "This feature is currently unavailable."
          },
@@ -51,6 +52,7 @@ public sealed class DictionaryPipelineLocalizer : IPipelineLocalizer
             ["idempotency.key_required"] = "Für diesen Vorgang ist ein Idempotency-Key erforderlich.",
             ["idempotency.invalid_key"] = "Der Idempotency-Key-Header ist ungültig oder überschreitet die maximale Länge.",
             ["idempotency.in_progress"] = "Eine Anfrage mit diesem Idempotency-Key wird bereits verarbeitet.",
+            ["idempotency.payload_mismatch"] = "Dieser Idempotency-Key wurde bereits mit anderen Anfragedaten verwendet.",
             ["pipeline.concurrency_exceeded"] = "Der Server ist vorübergehend ausgelastet. Bitte versuchen Sie es kurz darauf erneut.",
             ["feature.disabled"] = "Diese Funktion ist derzeit nicht verfügbar."
          },
@@ -68,6 +70,7 @@ public sealed class DictionaryPipelineLocalizer : IPipelineLocalizer
             ["idempotency.key_required"] = "Se requiere una cabecera Idempotency-Key para esta operación.",
             ["idempotency.invalid_key"] = "La cabecera Idempotency-Key no es válida o supera la longitud máxima.",
             ["idempotency.in_progress"] = "Ya hay una solicitud en curso con esta Idempotency-Key.",
+            ["idempotency.payload_mismatch"] = "Esta Idempotency-Key ya se utilizó con una carga de solicitud diferente.",
             ["pipeline.concurrency_exceeded"] = "El servidor está temporalmente ocupado. Inténtalo de nuevo en breve.",
             ["feature.disabled"] = "Esta función no está disponible actualmente."
          }

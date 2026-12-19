@@ -11,4 +11,10 @@ public sealed class PipelineRetryAttribute(int maxAttempts = 3, int baseDelayMil
 
    /// <summary>Base delay in milliseconds doubled on each retry attempt.</summary>
    public int BaseDelayMilliseconds { get; } = baseDelayMilliseconds;
+
+   /// <summary>
+   /// Maximum additive random jitter in milliseconds applied per retry delay.
+   /// Defaults to <c>-1</c> (automatic 25% of each backoff step); set to <c>0</c> for exact deterministic backoff without jitter.
+   /// </summary>
+   public int MaxJitterMilliseconds { get; init; } = -1;
 }

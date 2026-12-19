@@ -11,6 +11,7 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
    private readonly ConcurrentDictionary<RateLimitKey, FixedWindowBucket> _buckets = new();
    private readonly TimeProvider _timeProvider;
    private readonly int _maxTrackedKeys;
+   private int _pruning;
 
    /// <summary>Initializes a new <see cref="FixedWindowRateLimiter"/>.</summary>
    public FixedWindowRateLimiter(TimeProvider? timeProvider = null, int maxTrackedKeys = 100_000)
@@ -31,6 +32,8 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
       out int remaining,
       out int retryAfterSeconds)
    {
+      var clampedPermits = Math.Max(1, permits);
+      var clampedWindow = Math.Max(1, windowSeconds);
       var key = new RateLimitKey(bucket, partitionKey);
       var nowSeconds = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
 
@@ -38,44 +41,66 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
       {
          if (_buckets.Count >= _maxTrackedKeys)
          {
-            PruneOrEvict(nowSeconds);
+            var pruned = TryPruneOrEvict(nowSeconds);
+
+            if ((pruned && _buckets.Count >= _maxTrackedKeys)
+               || _buckets.Count >= _maxTrackedKeys + Math.Max(8, _maxTrackedKeys / 8))
+            {
+               remaining = 0;
+               retryAfterSeconds = clampedWindow;
+               return false;
+            }
          }
 
          state = _buckets.GetOrAdd(key, static _ => new FixedWindowBucket());
       }
 
-      return state.TryAcquire(nowSeconds, Math.Max(1, permits), Math.Max(1, windowSeconds), out remaining, out retryAfterSeconds);
+      return state.TryAcquire(nowSeconds, clampedPermits, clampedWindow, out remaining, out retryAfterSeconds);
    }
 
-   private void PruneOrEvict(long nowSeconds)
+   private bool TryPruneOrEvict(long nowSeconds)
    {
-      foreach (var pair in _buckets)
+      if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
       {
-         if (pair.Value.IsExpired(nowSeconds))
-         {
-            _buckets.TryRemove(pair);
-         }
+         return false;
       }
 
-      if (_buckets.Count < _maxTrackedKeys)
+      try
       {
-         return;
-      }
-
-      var targetEvictions = Math.Max(1, _maxTrackedKeys / 8);
-      var evicted = 0;
-
-      foreach (var pair in _buckets)
-      {
-         if (_buckets.TryRemove(pair))
+         foreach (var pair in _buckets)
          {
-            evicted++;
-
-            if (evicted >= targetEvictions)
+            if (pair.Value.IsExpired(nowSeconds))
             {
-               break;
+               _buckets.TryRemove(pair);
             }
          }
+
+         if (_buckets.Count < _maxTrackedKeys)
+         {
+            return true;
+         }
+
+         var targetEvictions = Math.Max(1, _maxTrackedKeys / 8);
+         var evicted = 0;
+
+         foreach (var pair in _buckets)
+         {
+            if (!pair.Value.IsExhausted(nowSeconds) && _buckets.TryRemove(pair))
+            {
+               evicted++;
+
+               if (evicted >= targetEvictions)
+               {
+                  break;
+               }
+            }
+         }
+
+         return true;
+      }
+      finally
+      {
+         Volatile.Write(ref _pruning, 0);
       }
    }
 }

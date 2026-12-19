@@ -14,9 +14,32 @@ public interface IIdempotencyStore
       TimeSpan ttl,
       [MaybeNull] out TResponse cachedResponse);
 
+   /// <summary>
+   /// Attempts to claim an in-flight slot for <paramref name="key"/> bound to an optional <paramref name="requestFingerprint"/>,
+   /// returning an opaque <paramref name="leaseToken"/> that prevents stale executions from overwriting or releasing a newer claim.
+   /// </summary>
+   public IdempotencyAcquireResult TryAcquire<TResponse>(
+      string key,
+      TimeSpan ttl,
+      string? requestFingerprint,
+      out long leaseToken,
+      [MaybeNull] out TResponse cachedResponse)
+   {
+      leaseToken = 0;
+      return TryAcquire(key, ttl, out cachedResponse);
+   }
+
    /// <summary>Commits the completed <paramref name="response"/> for <paramref name="key"/> until <paramref name="ttl"/> elapses.</summary>
    public void Complete<TResponse>(string key, TResponse response, TimeSpan ttl);
 
+   /// <summary>Commits the completed <paramref name="response"/> only if <paramref name="leaseToken"/> still owns the active claim for <paramref name="key"/>.</summary>
+   public void Complete<TResponse>(string key, long leaseToken, TResponse response, TimeSpan ttl)
+      => Complete(key, response, ttl);
+
    /// <summary>Releases an in-flight claim after a transient failure so the caller may safely retry.</summary>
    public void Abandon(string key);
+
+   /// <summary>Releases an in-flight claim only if <paramref name="leaseToken"/> still owns the active claim for <paramref name="key"/>.</summary>
+   public void Abandon(string key, long leaseToken)
+      => Abandon(key);
 }

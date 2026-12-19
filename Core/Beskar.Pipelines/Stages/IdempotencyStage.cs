@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Beskar.Memory.Owners;
 using Beskar.Pipelines.Contracts.Attributes;
 using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Interfaces;
@@ -82,13 +85,20 @@ public sealed class IdempotencyStage<TRequest, TResponse> : IPipelineStage<TRequ
          CultureInfo.InvariantCulture,
          $"{policy.ScopePrefix.Length}:{policy.ScopePrefix}|{owner.Length}:{owner}|{trimmedKey.Length}:{trimmedKey}");
       var ttl = TimeSpan.FromSeconds(policy.TtlSeconds);
-      var status = _store.TryAcquire<TResponse>(scopedKey, ttl, out var cached);
+      var fingerprint = ComputePayloadFingerprint(request, policy);
+      var status = _store.TryAcquire<TResponse>(scopedKey, ttl, fingerprint, out var leaseToken, out var cached);
 
       if (status == IdempotencyAcquireResult.Replayed)
       {
          _metrics?.RecordIdempotentReplay();
          context.Transport.SetResponseMetadata(ReplayHeaderName, "true");
          return ValueTask.FromResult(cached!);
+      }
+
+      if (status == IdempotencyAcquireResult.PayloadMismatch)
+      {
+         var msg = _localizer.GetString(context.Language, "idempotency.payload_mismatch");
+         return ValueTask.FromResult(TResponse.FromError(PipelineError.Conflict("idempotency.payload_mismatch", msg)));
       }
 
       if (status == IdempotencyAcquireResult.InProgress)
@@ -105,49 +115,87 @@ public sealed class IdempotencyStage<TRequest, TResponse> : IPipelineStage<TRequ
       }
       catch
       {
-         _store.Abandon(scopedKey);
+         _store.Abandon(scopedKey, leaseToken);
          throw;
       }
 
       if (pending.IsCompletedSuccessfully)
       {
          var response = pending.Result;
-         CommitOrAbandon(scopedKey, response, ttl);
+         CommitOrAbandon(scopedKey, leaseToken, response, ttl);
          return new ValueTask<TResponse>(response);
       }
 
-      return AwaitAndCommitAsync(scopedKey, ttl, pending);
+      return AwaitAndCommitAsync(scopedKey, leaseToken, ttl, pending);
    }
 
    private async ValueTask<TResponse> AwaitAndCommitAsync(
       string scopedKey,
+      long leaseToken,
       TimeSpan ttl,
       ValueTask<TResponse> pending)
    {
       try
       {
          var response = await pending.ConfigureAwait(false);
-         CommitOrAbandon(scopedKey, response, ttl);
+         CommitOrAbandon(scopedKey, leaseToken, response, ttl);
          return response;
       }
       catch
       {
-         _store.Abandon(scopedKey);
+         _store.Abandon(scopedKey, leaseToken);
          throw;
       }
    }
 
-   private void CommitOrAbandon(string scopedKey, TResponse response, TimeSpan ttl)
+   private void CommitOrAbandon(string scopedKey, long leaseToken, TResponse response, TimeSpan ttl)
    {
       if (response is IPipelineResultInspectable inspectable
          && inspectable.TryGetError(out var error)
          && (error.Kind == PipelineErrorKind.Unavailable || error.Kind == PipelineErrorKind.Unexpected))
       {
-         _store.Abandon(scopedKey);
+         _store.Abandon(scopedKey, leaseToken);
          return;
       }
 
-      _store.Complete(scopedKey, response, ttl);
+      _store.Complete(scopedKey, leaseToken, response, ttl);
+   }
+
+   private static string? ComputePayloadFingerprint(TRequest request, IdempotencyPolicy policy)
+   {
+      string? raw = null;
+
+      if (request is ICacheKeyable keyable)
+      {
+         raw = keyable.GetCacheKey();
+      }
+      else if (policy.ValidatePayload)
+      {
+         raw = request?.ToString() ?? string.Empty;
+      }
+
+      if (raw is null)
+      {
+         return null;
+      }
+
+      var maxByteCount = Encoding.UTF8.GetMaxByteCount(raw.Length);
+      Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+
+      if (maxByteCount <= 256)
+      {
+         Span<byte> stackBuf = stackalloc byte[maxByteCount];
+         var written = Encoding.UTF8.GetBytes(raw.AsSpan(), stackBuf);
+         SHA256.HashData(stackBuf[..written], hash);
+      }
+      else
+      {
+         using var owner = SpanOwner<byte>.Allocate(maxByteCount);
+         var written = Encoding.UTF8.GetBytes(raw.AsSpan(), owner.Span);
+         SHA256.HashData(owner.Span[..written], hash);
+      }
+
+      return Convert.ToHexStringLower(hash);
    }
 
    private static string ResolveOwnerPartition(PipelineContext context)

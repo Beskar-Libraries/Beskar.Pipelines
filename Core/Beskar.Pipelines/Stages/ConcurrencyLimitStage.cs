@@ -47,6 +47,7 @@ public sealed class ConcurrencyLimitStage<TRequest, TResponse> : IPipelineStage<
 
       if (!_limiter.TryEnter(policy.Bucket, policy.MaxConcurrent))
       {
+         context.SuppressRetry = true;
          _metrics?.RecordConcurrencyRejection();
          context.Transport.SetResponseMetadata("Retry-After", "1");
          var message = _localizer.GetString(context.Language, "pipeline.concurrency_exceeded");

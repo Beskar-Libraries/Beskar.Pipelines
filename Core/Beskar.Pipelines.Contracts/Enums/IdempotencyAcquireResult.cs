@@ -15,5 +15,8 @@ public enum IdempotencyAcquireResult : byte
    Replayed = 1,
 
    /// <summary>Another request with the exact same key is currently executing.</summary>
-   InProgress = 2
+   InProgress = 2,
+
+   /// <summary>The idempotency key was previously used with a different request payload.</summary>
+   PayloadMismatch = 3
 }

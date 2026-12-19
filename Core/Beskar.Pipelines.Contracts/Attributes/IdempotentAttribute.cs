@@ -11,4 +11,7 @@ public sealed class IdempotentAttribute(int ttlSeconds = 300) : Attribute
 
    /// <summary>Whether requests lacking an <c>Idempotency-Key</c> header should be rejected with a validation error.</summary>
    public bool RequireKey { get; init; }
+
+   /// <summary>Whether the request payload fingerprint must match on replay (always enabled automatically when the request implements <c>ICacheKeyable</c>).</summary>
+   public bool ValidatePayload { get; init; }
 }

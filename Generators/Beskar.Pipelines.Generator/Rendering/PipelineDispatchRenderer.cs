@@ -325,7 +325,14 @@ internal sealed class PipelineDispatchRenderer(
       var ttl = idem.TtlSeconds.ToString(CultureInfo.InvariantCulture);
       var reqKey = idem.RequireKey ? "true" : "false";
 
-      writer.WriteLineInterpolated($"internal static readonly IdempotencyPolicy __Idem_{index} = new(\"{prefixLit}\", {ttl}, {reqKey});");
+      if (idem.ValidatePayload)
+      {
+         writer.WriteLineInterpolated($"internal static readonly IdempotencyPolicy __Idem_{index} = new(\"{prefixLit}\", {ttl}, {reqKey}, true);");
+      }
+      else
+      {
+         writer.WriteLineInterpolated($"internal static readonly IdempotencyPolicy __Idem_{index} = new(\"{prefixLit}\", {ttl}, {reqKey});");
+      }
    }
 
    private static void EmitConcurrencyField(ref CodeTextWriter writer, int index, in ConcurrencyLimitMetadataSpec conc)
@@ -351,7 +358,15 @@ internal sealed class PipelineDispatchRenderer(
       var max = retry.MaxAttempts.ToString(CultureInfo.InvariantCulture);
       var delay = retry.BaseDelayMilliseconds.ToString(CultureInfo.InvariantCulture);
 
-      writer.WriteLineInterpolated($"internal static readonly RetryPolicy __Retry_{index} = new({max}, {delay});");
+      if (retry.MaxJitterMilliseconds >= 0)
+      {
+         var jitter = retry.MaxJitterMilliseconds.ToString(CultureInfo.InvariantCulture);
+         writer.WriteLineInterpolated($"internal static readonly RetryPolicy __Retry_{index} = new({max}, {delay}, {jitter});");
+      }
+      else
+      {
+         writer.WriteLineInterpolated($"internal static readonly RetryPolicy __Retry_{index} = new({max}, {delay});");
+      }
    }
 
    private static void EmitCompiledExecutorClass(

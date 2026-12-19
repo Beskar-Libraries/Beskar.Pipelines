@@ -12,6 +12,7 @@ public sealed class InMemoryResponseCache : IResponseCache
    private readonly ConcurrentDictionary<string, ResponseCacheEntry> _entries = new(StringComparer.Ordinal);
    private readonly TimeProvider _timeProvider;
    private readonly int _maxEntries;
+   private int _pruning;
 
    /// <summary>Initializes a new <see cref="InMemoryResponseCache"/>.</summary>
    public InMemoryResponseCache(TimeProvider? timeProvider = null, int maxEntries = 20_000)
@@ -64,33 +65,45 @@ public sealed class InMemoryResponseCache : IResponseCache
 
    private void PruneOrEvict(long nowUnix)
    {
-      foreach (var pair in _entries)
-      {
-         if (pair.Value.ExpiresAtUnixSeconds <= nowUnix)
-         {
-            _entries.TryRemove(pair);
-         }
-      }
-
-      if (_entries.Count < _maxEntries)
+      if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
       {
          return;
       }
 
-      var targetEvictions = Math.Max(1, _maxEntries / 8);
-      var evicted = 0;
-
-      foreach (var pair in _entries)
+      try
       {
-         if (_entries.TryRemove(pair))
+         foreach (var pair in _entries)
          {
-            evicted++;
-
-            if (evicted >= targetEvictions)
+            if (pair.Value.ExpiresAtUnixSeconds <= nowUnix)
             {
-               break;
+               _entries.TryRemove(pair);
             }
          }
+
+         if (_entries.Count < _maxEntries)
+         {
+            return;
+         }
+
+         var targetEvictions = Math.Max(1, _maxEntries / 8);
+         var evicted = 0;
+
+         foreach (var pair in _entries)
+         {
+            if (_entries.TryRemove(pair))
+            {
+               evicted++;
+
+               if (evicted >= targetEvictions)
+               {
+                  break;
+               }
+            }
+         }
+      }
+      finally
+      {
+         Volatile.Write(ref _pruning, 0);
       }
    }
 }

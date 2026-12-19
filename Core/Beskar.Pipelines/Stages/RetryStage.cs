@@ -7,7 +7,7 @@ using Beskar.Pipelines.Observability;
 namespace Beskar.Pipelines.Stages;
 
 /// <summary>
-/// Compile-time conditional transient retry stage retrying <see cref="PipelineErrorKind.Unavailable"/> failures with exponential backoff.
+/// Compile-time conditional transient retry stage retrying <see cref="PipelineErrorKind.Unavailable"/> failures with exponential backoff and bounded jitter.
 /// </summary>
 [PipelineStage(240, RequiresAttribute = typeof(PipelineRetryAttribute))]
 public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, TResponse>
@@ -15,14 +15,19 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
 {
    private readonly TimeProvider _timeProvider;
    private readonly PipelineMetrics? _metrics;
+   private readonly Func<int, int> _jitterProvider;
 
    /// <summary>Initializes a new <see cref="RetryStage{TRequest, TResponse}"/>.</summary>
-   public RetryStage(TimeProvider timeProvider, PipelineMetrics? metrics = null)
+   public RetryStage(
+      TimeProvider timeProvider,
+      PipelineMetrics? metrics = null,
+      Func<int, int>? jitterProvider = null)
    {
       ArgumentNullException.ThrowIfNull(timeProvider);
 
       _timeProvider = timeProvider;
       _metrics = metrics;
+      _jitterProvider = jitterProvider ?? DefaultJitter;
    }
 
    /// <inheritdoc />
@@ -36,6 +41,7 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
       var policy = context.RetryPolicy;
       var maxAttempts = policy?.MaxAttempts ?? 1;
       var baseDelayMs = policy?.BaseDelayMilliseconds ?? 0;
+      var maxJitterMs = policy?.MaxJitterMilliseconds ?? -1;
 
       ct.ThrowIfCancellationRequested();
       var first = next.InvokeAsync(request, context, ct);
@@ -44,15 +50,15 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
       {
          var response = first.Result;
 
-         if (maxAttempts <= 1 || !ShouldRetry(in response))
+         if (maxAttempts <= 1 || !ShouldRetry(in response, context))
          {
             return new ValueTask<TResponse>(response);
          }
 
-         return RetryLoopAsync(request, context, next, maxAttempts, baseDelayMs, firstPending: default, firstCompleted: true, ct);
+         return RetryLoopAsync(request, context, next, maxAttempts, baseDelayMs, maxJitterMs, firstPending: default, firstCompleted: true, ct);
       }
 
-      return RetryLoopAsync(request, context, next, maxAttempts, baseDelayMs, first, firstCompleted: false, ct);
+      return RetryLoopAsync(request, context, next, maxAttempts, baseDelayMs, maxJitterMs, first, firstCompleted: false, ct);
    }
 
    private async ValueTask<TResponse> RetryLoopAsync<TNext>(
@@ -61,6 +67,7 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
       TNext next,
       int maxAttempts,
       int baseDelayMs,
+      int maxJitterMs,
       ValueTask<TResponse> firstPending,
       bool firstCompleted,
       CancellationToken ct)
@@ -72,7 +79,7 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
       {
          var firstResponse = await firstPending.ConfigureAwait(false);
 
-         if (attempt >= maxAttempts || !ShouldRetry(in firstResponse))
+         if (attempt >= maxAttempts || !ShouldRetry(in firstResponse, context))
          {
             return firstResponse;
          }
@@ -82,10 +89,9 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
       {
          _metrics?.RecordRetry();
 
-         if (baseDelayMs > 0)
+         if (baseDelayMs > 0 || maxJitterMs > 0)
          {
-            var multiplier = 1 << Math.Min(attempt - 1, 10);
-            var delay = TimeSpan.FromMilliseconds((long)baseDelayMs * multiplier);
+            var delay = ComputeRetryDelay(attempt, baseDelayMs, maxJitterMs);
             await Task.Delay(delay, _timeProvider, ct).ConfigureAwait(false);
          }
 
@@ -94,13 +100,50 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
 
          var response = await next.InvokeAsync(request, context, ct).ConfigureAwait(false);
 
-         if (attempt >= maxAttempts || !ShouldRetry(in response))
+         if (attempt >= maxAttempts || !ShouldRetry(in response, context))
          {
             return response;
          }
       }
    }
 
-   private static bool ShouldRetry(in TResponse response)
-      => response.TryGetError(out var error) && error.Kind == PipelineErrorKind.Unavailable;
+   private TimeSpan ComputeRetryDelay(int attempt, int baseDelayMs, int maxJitterMs)
+   {
+      var multiplier = 1L << Math.Min(attempt - 1, 10);
+      var backoffMs = (long)baseDelayMs * multiplier;
+
+      if (maxJitterMs == 0)
+      {
+         return TimeSpan.FromMilliseconds(backoffMs);
+      }
+
+      var jitterBound = maxJitterMs > 0
+         ? Math.Min(maxJitterMs, int.MaxValue - 1)
+         : (int)Math.Min(int.MaxValue - 1, Math.Max(1L, backoffMs / 4));
+
+      var jitterMs = jitterBound > 0
+         ? Math.Clamp(_jitterProvider(jitterBound + 1), 0, jitterBound)
+         : 0;
+
+      return TimeSpan.FromMilliseconds(backoffMs + jitterMs);
+   }
+
+   private static int DefaultJitter(int maxExclusive)
+      => Random.Shared.Next(maxExclusive);
+
+   private static bool ShouldRetry(in TResponse response, PipelineContext context)
+   {
+      if (context.SuppressRetry)
+      {
+         return false;
+      }
+
+      if (!response.TryGetError(out var error) || error.Kind != PipelineErrorKind.Unavailable)
+      {
+         return false;
+      }
+
+      return !string.Equals(error.Code, "pipeline.concurrency_exceeded", StringComparison.Ordinal)
+         && !string.Equals(error.Code, "feature.disabled", StringComparison.Ordinal);
+   }
 }

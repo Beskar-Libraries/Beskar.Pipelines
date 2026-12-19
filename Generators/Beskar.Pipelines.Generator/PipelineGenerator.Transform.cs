@@ -1135,6 +1135,7 @@ public sealed partial class PipelineGenerator
    {
       var ttlSeconds = 300;
       var requireKey = false;
+      var validatePayload = false;
 
       if (attr.ConstructorArguments.Length >= 1 && attr.ConstructorArguments[0].Value is int ttl)
       {
@@ -1150,9 +1151,14 @@ public sealed partial class PipelineGenerator
          {
             requireKey = flag;
          }
+         else if (string.Equals(named.Key, "ValidatePayload", StringComparison.Ordinal)
+            && named.Value.Value is bool validateFlag)
+         {
+            validatePayload = validateFlag;
+         }
       }
 
-      return new IdempotencyMetadataSpec(true, ttlSeconds, requireKey);
+      return new IdempotencyMetadataSpec(true, ttlSeconds, requireKey, validatePayload);
    }
 
    private static ConcurrencyLimitMetadataSpec ExtractConcurrencyLimitMetadata(AttributeData attr)
@@ -1279,6 +1285,7 @@ public sealed partial class PipelineGenerator
    {
       var maxAttempts = 3;
       var baseDelayMs = 50;
+      var maxJitterMs = -1;
 
       if (attr.ConstructorArguments.Length >= 1 && attr.ConstructorArguments[0].Value is int attempts)
       {
@@ -1290,7 +1297,18 @@ public sealed partial class PipelineGenerator
          baseDelayMs = delay;
       }
 
-      return new RetryMetadataSpec(true, maxAttempts, baseDelayMs);
+      for (var i = 0; i < attr.NamedArguments.Length; i++)
+      {
+         var named = attr.NamedArguments[i];
+
+         if (string.Equals(named.Key, "MaxJitterMilliseconds", StringComparison.Ordinal)
+            && named.Value.Value is int jitter)
+         {
+            maxJitterMs = jitter;
+         }
+      }
+
+      return new RetryMetadataSpec(true, maxAttempts, baseDelayMs, maxJitterMs);
    }
 
    private static string[] ExtractStringArray(TypedConstant constant)
