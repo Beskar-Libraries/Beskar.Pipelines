@@ -196,7 +196,7 @@ internal static class MqttPipelineSignature
       HMACSHA256.HashData(hmacKey, span, destination);
    }
 
-   private static bool SequenceEqualsAsciiIgnoreCase(
+   internal static bool SequenceEqualsAsciiIgnoreCase(
       ReadOnlySequence<byte> sequence,
       ReadOnlySpan<byte> target)
    {

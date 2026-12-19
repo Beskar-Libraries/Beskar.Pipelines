@@ -171,7 +171,10 @@ public sealed partial class PipelineGenerator
    private static CompilationInfoSpec DiscoverCompilationInfo(Compilation compilation, CancellationToken ct)
    {
       var moduleOverride = ExtractAssemblyModuleName(compilation);
-      var assemblyIdentifier = SanitizeAssemblyIdentifier(moduleOverride ?? compilation.AssemblyName);
+      var assemblyIdentifier = TrySanitizeAssemblyIdentifier(moduleOverride, out var overrideId)
+         ? overrideId
+         : (TrySanitizeAssemblyIdentifier(compilation.AssemblyName, out var asmId) ? asmId : "Assembly");
+
       var hasAspNetCoreAdapter = compilation.GetTypeByMetadataName(AspNetBindingHelperMetadata) is not null;
       var list = new List<StageSpec>(KnownStageMetadataNames.Length);
       var ignoredDiagnostics = new List<DiagnosticSpec>();
@@ -1548,11 +1551,12 @@ public sealed partial class PipelineGenerator
       return null;
    }
 
-   private static string SanitizeAssemblyIdentifier(string? assemblyName)
+   private static bool TrySanitizeAssemblyIdentifier(string? assemblyName, out string identifier)
    {
       if (string.IsNullOrWhiteSpace(assemblyName))
       {
-         return "Assembly";
+         identifier = string.Empty;
+         return false;
       }
 
       var source = assemblyName!;
@@ -1580,7 +1584,14 @@ public sealed partial class PipelineGenerator
          }
       }
 
-      return pos == 0 ? "Assembly" : new string(buffer, 0, pos);
+      if (pos == 0)
+      {
+         identifier = string.Empty;
+         return false;
+      }
+
+      identifier = new string(buffer, 0, pos);
+      return true;
    }
 
    private static bool IsPubliclyAccessible(ITypeSymbol type)
