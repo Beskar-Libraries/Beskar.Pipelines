@@ -89,6 +89,37 @@ public static class PipelineContextHelper
       }
    }
 
+   /// <summary>Notifies all registered <see cref="IPipelineAuthorizationFailureObserver"/> instances of a pre-dispatch authorization failure.</summary>
+   public static async ValueTask NotifyAuthorizationFailureAsync<TRequest>(
+      PipelineContext context,
+      IServiceProvider services,
+      string requestName,
+      PipelineError error,
+      CancellationToken ct)
+   {
+      ArgumentNullException.ThrowIfNull(context);
+      ArgumentNullException.ThrowIfNull(services);
+
+      var observers = services.GetService<IEnumerable<IPipelineAuthorizationFailureObserver>>();
+
+      if (observers is null)
+      {
+         return;
+      }
+
+      context.RequestServices ??= services;
+
+      if (string.IsNullOrEmpty(context.RequestName))
+      {
+         context.RequestName = requestName;
+      }
+
+      foreach (var observer in observers)
+      {
+         await observer.OnAuthorizationFailedAsync<TRequest>(requestName, error, context, ct).ConfigureAwait(false);
+      }
+   }
+
    internal static bool TryAuthorizeCore(
       PipelineContext context,
       ITokenAuthenticator authenticator,

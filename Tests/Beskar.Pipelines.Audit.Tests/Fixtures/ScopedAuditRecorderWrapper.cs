@@ -7,6 +7,8 @@ namespace Beskar.Pipelines.Audit.Tests.Fixtures;
 
 public sealed class ScopedAuditRecorderWrapper(IAuditRecorder inner) : IAuditRecorder
 {
+   public int RawRecordCount { get; private set; }
+
    public ValueTask<AuditRecord> RecordAsync<TEvent>(
       in TEvent auditEvent,
       AuditExtraFieldsAction? extraFields = null,
@@ -41,7 +43,10 @@ public sealed class ScopedAuditRecorderWrapper(IAuditRecorder inner) : IAuditRec
       AuditSeverity severity = AuditSeverity.Info,
       string? category = null,
       CancellationToken ct = default)
-      => inner.RecordRawAsync(eventCode, scopeType, scopeId, actorId, targetId, fields, message, severity, category, ct);
+   {
+      RawRecordCount++;
+      return inner.RecordRawAsync(eventCode, scopeType, scopeId, actorId, targetId, fields, message, severity, category, ct);
+   }
 
    public IAuditOperationScope BeginOperation(
       string operationName,

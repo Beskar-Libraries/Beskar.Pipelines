@@ -187,6 +187,7 @@ public sealed class AuditMatrixAndEdgeCaseTests
       await Assert.That(() => builder.UseBeskarAudit((IAuditRecorder)null!)).Throws<ArgumentNullException>();
       await Assert.That(() => ((IPipelineBuilder)null!).UseBeskarAudit()).Throws<ArgumentNullException>();
       await Assert.That(() => new AuditStage<AuditedCriticalCommand, PipelineResult<PipelineUnit>>(null!)).Throws<ArgumentNullException>();
+      await Assert.That(() => new AuditAuthorizationStage<AuditedCriticalCommand, PipelineResult<PipelineUnit>>(null!)).Throws<ArgumentNullException>();
       await Assert.That(() => AuditStage<AuditedCriticalCommand, PipelineResult<PipelineUnit>>.Create(null!)).Throws<ArgumentNullException>();
    }
 }

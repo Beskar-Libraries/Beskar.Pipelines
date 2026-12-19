@@ -12,6 +12,7 @@ using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
 using Beskar.Pipelines.DependencyInjection;
+using Beskar.Pipelines.Dispatch;
 using Beskar.Pipelines.Transports;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -188,7 +189,7 @@ public sealed class AuditEdgeCasesAndConcurrencyTests
    }
 
    [Test]
-   public async Task StagePrecedenceSkipsAuditForUnauthorizedCallsIdempotentReplaysAndCacheHits()
+   public async Task StagePrecedenceRecordsAuthorizationDenialsAndSkipsIdempotentReplaysAndCacheHits()
    {
       var services = new ServiceCollection();
       services.AddBeskarAudit().AddInMemorySink();
@@ -213,7 +214,8 @@ public sealed class AuditEdgeCasesAndConcurrencyTests
 
       var unauth = await dispatcher.SendAsync(new AuditedScopedIdempotentCommand("no-auth"), new InMemoryTransportContext());
       await Assert.That(unauth.Error.Kind).IsEqualTo(PipelineErrorKind.Unauthorized);
-      await Assert.That(sink.Snapshot().Count).IsEqualTo(0);
+      await Assert.That(sink.Snapshot().Count).IsEqualTo(1);
+      await Assert.That(sink.Snapshot()[0].Severity).IsEqualTo(AuditSeverity.Warning);
 
       var first = await dispatcher.SendAsync(
          new AuditedScopedIdempotentCommand("v1"),
@@ -229,14 +231,184 @@ public sealed class AuditEdgeCasesAndConcurrencyTests
 
       await Assert.That(first.IsSuccess).IsTrue();
       await Assert.That(replay.IsSuccess).IsTrue();
-      await Assert.That(sink.Snapshot().Count).IsEqualTo(1);
+      await Assert.That(sink.Snapshot().Count).IsEqualTo(2);
 
       var miss = await dispatcher.SendAsync(new AuditedCachedQuery(7), new InMemoryTransportContext());
       var hit = await dispatcher.SendAsync(new AuditedCachedQuery(7), new InMemoryTransportContext());
 
       await Assert.That(miss.Value).IsEqualTo(70);
       await Assert.That(hit.Value).IsEqualTo(70);
-      await Assert.That(sink.Snapshot().Count).IsEqualTo(2);
+      await Assert.That(sink.Snapshot().Count).IsEqualTo(3);
+   }
+
+   [Test]
+   public async Task AuthorizationFailureAuditingRecordsUnauthorizedAndForbiddenAndRespectsOptOut()
+   {
+      var enabledServices = new ServiceCollection();
+      enabledServices.AddBeskarAudit().AddInMemorySink();
+      enabledServices
+         .AddBeskarPipelines()
+         .UseHmacAuthentication(o => o.SecretKey = "audit-auth-denial-secret-32bytes")
+         .UseBeskarAudit(o => o.AuthorizationFailureSeverity = AuditSeverity.Critical)
+         .AddGeneratedPipelineHandlers();
+
+      await using (var provider = enabledServices.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true }))
+      {
+         var auth = provider.GetRequiredService<ITokenAuthenticator>();
+         var sink = provider.GetRequiredService<InMemoryAuditSink>();
+         var userToken = auth.IssueToken(new PipelinePrincipal("u-member", "Member", "tenant-sec", ["member"], [], DateTimeOffset.UtcNow.AddHours(1)));
+         var adminToken = auth.IssueToken(new PipelinePrincipal("u-admin", "Admin", "tenant-sec", ["admin"], [], DateTimeOffset.UtcNow.AddHours(1)));
+
+         await using var scope = provider.CreateAsyncScope();
+         var dispatcher = scope.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
+
+         var unauth = await dispatcher.SendAsync(new AuditedAdminCommand(), new InMemoryTransportContext());
+         var forbidden = await dispatcher.SendAsync(
+            new AuditedAdminCommand(),
+            new InMemoryTransportContext().WithMetadata("Authorization", $"Bearer {userToken}"));
+
+         var handlerForbidden = await dispatcher.SendAsync(
+            new AuditedAdminCommand(ReturnForbidden: true),
+            new InMemoryTransportContext().WithMetadata("Authorization", $"Bearer {adminToken}"));
+
+         await Assert.That(unauth.Error.Kind).IsEqualTo(PipelineErrorKind.Unauthorized);
+         await Assert.That(forbidden.Error.Kind).IsEqualTo(PipelineErrorKind.Forbidden);
+         await Assert.That(handlerForbidden.Error.Kind).IsEqualTo(PipelineErrorKind.Forbidden);
+
+         var records = sink.Snapshot();
+         await Assert.That(records.Count).IsEqualTo(3);
+         await Assert.That(records[0].EventCode).IsEqualTo("admin.action");
+         await Assert.That(records[0].ActorId).IsEqualTo("anonymous");
+         await Assert.That(records[0].Severity).IsEqualTo(AuditSeverity.Critical);
+         await Assert.That(records[1].EventCode).IsEqualTo("admin.action");
+         await Assert.That(records[1].ActorId).IsEqualTo("u-member");
+         await Assert.That(records[1].ScopeId).IsEqualTo("tenant-sec");
+         await Assert.That(records[1].Severity).IsEqualTo(AuditSeverity.Critical);
+         await Assert.That(records[2].ActorId).IsEqualTo("u-admin");
+         await Assert.That(records[2].Severity).IsEqualTo(AuditSeverity.Warning);
+      }
+
+      var disabledServices = new ServiceCollection();
+      disabledServices.AddBeskarAudit().AddInMemorySink();
+      disabledServices
+         .AddBeskarPipelines()
+         .UseHmacAuthentication(o => o.SecretKey = "audit-auth-denial-secret-32bytes")
+         .UseBeskarAudit(o => o.RecordAuthorizationFailures = false)
+         .AddGeneratedPipelineHandlers();
+
+      await using (var provider = disabledServices.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true }))
+      {
+         var auth = provider.GetRequiredService<ITokenAuthenticator>();
+         var sink = provider.GetRequiredService<InMemoryAuditSink>();
+         var userToken = auth.IssueToken(new PipelinePrincipal("u-member", "Member", "tenant-sec", ["member"], [], DateTimeOffset.UtcNow.AddHours(1)));
+
+         await using var scope = provider.CreateAsyncScope();
+         var dispatcher = scope.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
+
+         var unauth = await dispatcher.SendAsync(new AuditedAdminCommand(), new InMemoryTransportContext());
+         var forbidden = await dispatcher.SendAsync(
+            new AuditedAdminCommand(),
+            new InMemoryTransportContext().WithMetadata("Authorization", $"Bearer {userToken}"));
+
+         await Assert.That(unauth.Error.Kind).IsEqualTo(PipelineErrorKind.Unauthorized);
+         await Assert.That(forbidden.Error.Kind).IsEqualTo(PipelineErrorKind.Forbidden);
+         await Assert.That(sink.Snapshot().Count).IsEqualTo(0);
+      }
+   }
+
+   [Test]
+   public async Task AmbientRequestServicesSharesScopedAuditRecorderAndCanOptOutToIsolatedScope()
+   {
+      var innerServices = new ServiceCollection();
+      innerServices.AddBeskarAudit().AddInMemorySink();
+      await using var innerProvider = innerServices.BuildServiceProvider();
+      var innerRecorder = innerProvider.GetRequiredService<IAuditRecorder>();
+      var sink = innerProvider.GetRequiredService<InMemoryAuditSink>();
+
+      var ambientServices = new ServiceCollection();
+      ambientServices.AddScoped<IAuditRecorder>(_ => new ScopedAuditRecorderWrapper(innerRecorder));
+      ambientServices
+         .AddBeskarPipelines()
+         .UseHmacAuthentication(o => o.SecretKey = "audit-ambient-scope-key-32bytes!")
+         .UseBeskarAudit()
+         .AddGeneratedPipelineHandlers();
+
+      await using (var provider = ambientServices.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true }))
+      await using (var scope = provider.CreateAsyncScope())
+      {
+         var scopedRecorder = (ScopedAuditRecorderWrapper)scope.ServiceProvider.GetRequiredService<IAuditRecorder>();
+         var dispatcher = scope.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
+
+         var ok = await dispatcher.SendAsync(new AuditedCriticalCommand(), new InMemoryTransportContext());
+         var denied = await dispatcher.SendAsync(new AuditedAdminCommand(), new InMemoryTransportContext());
+
+         await Assert.That(ok.IsSuccess).IsTrue();
+         await Assert.That(denied.Error.Kind).IsEqualTo(PipelineErrorKind.Unauthorized);
+         await Assert.That(scopedRecorder.RawRecordCount).IsEqualTo(2);
+      }
+
+      var isolatedServices = new ServiceCollection();
+      isolatedServices.AddScoped<IAuditRecorder>(_ => new ScopedAuditRecorderWrapper(innerRecorder));
+      isolatedServices
+         .AddBeskarPipelines()
+         .UseBeskarAudit(o => o.UseAmbientRequestServices = false)
+         .AddGeneratedPipelineHandlers();
+
+      await using (var provider = isolatedServices.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true }))
+      await using (var scope = provider.CreateAsyncScope())
+      {
+         var scopedRecorder = (ScopedAuditRecorderWrapper)scope.ServiceProvider.GetRequiredService<IAuditRecorder>();
+         var dispatcher = scope.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
+
+         var ok = await dispatcher.SendAsync(new AuditedCriticalCommand(), new InMemoryTransportContext());
+
+         await Assert.That(ok.IsSuccess).IsTrue();
+         await Assert.That(scopedRecorder.RawRecordCount).IsEqualTo(0);
+      }
+
+      await Assert.That(sink.Snapshot().Count).IsEqualTo(3);
+   }
+
+   [Test]
+   public async Task PreDispatchAuthorizationFailureObserverRecordsAuditedRequestsOnly()
+   {
+      var services = new ServiceCollection();
+      services.AddBeskarAudit().AddInMemorySink();
+      services
+         .AddBeskarPipelines()
+         .UseBeskarAudit()
+         .AddGeneratedPipelineHandlers();
+
+      await using var provider = services.BuildServiceProvider(new ServiceProviderOptions
+      {
+         ValidateOnBuild = true,
+         ValidateScopes = true
+      });
+
+      var sink = provider.GetRequiredService<InMemoryAuditSink>();
+
+      await using var scope = provider.CreateAsyncScope();
+      var ctx = new PipelineContext();
+      ctx.Initialize(new InMemoryTransportContext(correlationId: "pre-auth-1"), 0);
+
+      await PipelineContextHelper.NotifyAuthorizationFailureAsync<AuditedAdminCommand>(
+         ctx,
+         scope.ServiceProvider,
+         nameof(AuditedAdminCommand),
+         PipelineError.Unauthorized("auth.unauthorized", "Unauthorized."),
+         CancellationToken.None);
+
+      await PipelineContextHelper.NotifyAuthorizationFailureAsync<UnauditedQuery>(
+         ctx,
+         scope.ServiceProvider,
+         nameof(UnauditedQuery),
+         PipelineError.Unauthorized("auth.unauthorized", "Unauthorized."),
+         CancellationToken.None);
+
+      var records = sink.Snapshot();
+      await Assert.That(records.Count).IsEqualTo(1);
+      await Assert.That(records[0].EventCode).IsEqualTo("admin.action");
+      await Assert.That(records[0].Severity).IsEqualTo(AuditSeverity.Warning);
    }
 
    [Test]

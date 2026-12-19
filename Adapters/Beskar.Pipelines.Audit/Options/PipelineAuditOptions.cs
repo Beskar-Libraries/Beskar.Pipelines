@@ -30,8 +30,17 @@ public sealed class PipelineAuditOptions
    /// <summary>Severity for audited executions returning a failed pipeline result (defaults to <see cref="AuditSeverity.Warning"/>).</summary>
    public AuditSeverity FailureSeverity { get; set; } = AuditSeverity.Warning;
 
+   /// <summary>Severity for audited requests denied by authorization with <c>Unauthorized</c> or <c>Forbidden</c> (defaults to <see cref="AuditSeverity.Warning"/>).</summary>
+   public AuditSeverity AuthorizationFailureSeverity { get; set; } = AuditSeverity.Warning;
+
    /// <summary>Severity for audited executions throwing an unhandled exception (defaults to <see cref="AuditSeverity.Critical"/>).</summary>
    public AuditSeverity UnhandledExceptionSeverity { get; set; } = AuditSeverity.Critical;
+
+   /// <summary>Whether authorization denials (<c>401</c>/<c>403</c>) on <c>[Audited]</c> requests are recorded by <see cref="Stages.AuditAuthorizationStage{TRequest, TResponse}"/> (defaults to <see langword="true"/>).</summary>
+   public bool RecordAuthorizationFailures { get; set; } = true;
+
+   /// <summary>Whether to resolve <see cref="IAuditRecorder"/> from <c>PipelineContext.RequestServices</c> when available so scoped audit sinks share the active request transaction (defaults to <see langword="true"/>).</summary>
+   public bool UseAmbientRequestServices { get; set; } = true;
 
    /// <summary>Whether to include the authenticated principal's <c>TokenId</c> in structured extra fields.</summary>
    public bool IncludeTokenId { get; set; } = true;

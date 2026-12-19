@@ -1,4 +1,5 @@
 using Beskar.Audit.Contracts.Interfaces;
+using Beskar.Pipelines.Audit.Internal;
 using Beskar.Pipelines.Audit.Options;
 using Beskar.Pipelines.Audit.Stages;
 using Beskar.Pipelines.Contracts.Interfaces;
@@ -23,7 +24,9 @@ public static class AuditPipelineBuilderExtensions
          configure?.Invoke(options);
 
          builder.Services.Replace(ServiceDescriptor.Singleton(options));
+         builder.Services.TryAddSingleton(typeof(AuditAuthorizationStage<,>));
          builder.Services.TryAddSingleton(typeof(AuditStage<,>));
+         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IPipelineAuthorizationFailureObserver, AuditAuthorizationFailureObserver>());
 
          return builder;
       }
@@ -44,7 +47,9 @@ public static class AuditPipelineBuilderExtensions
          configure?.Invoke(options);
 
          builder.Services.Replace(ServiceDescriptor.Singleton(options));
+         builder.Services.TryAddSingleton(typeof(AuditAuthorizationStage<,>));
          builder.Services.TryAddSingleton(typeof(AuditStage<,>));
+         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IPipelineAuthorizationFailureObserver, AuditAuthorizationFailureObserver>());
 
          return builder;
       }

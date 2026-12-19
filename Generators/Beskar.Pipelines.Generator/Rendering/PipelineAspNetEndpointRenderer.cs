@@ -214,6 +214,7 @@ internal sealed class PipelineAspNetEndpointRenderer(
 
          writer.WriteLineInterpolated($"if (!PipelineContextHelper.TryAuthorize(ctx, http.RequestServices, global::Beskar.Pipelines.{prefix}PipelineCompiled.__Auth_{index}, out var authError))");
          writer.OpenBody();
+         writer.WriteLineInterpolated($"await PipelineContextHelper.NotifyAuthorizationFailureAsync<{handler.RequestTypeGlobalName}>(ctx, http.RequestServices, \"{PipelineGenerator.EscapeString(handler.RequestDisplayName)}\", authError, ct).ConfigureAwait(false);");
          writer.WriteLine("await http.WritePipelineErrorAsync(authError, ct).ConfigureAwait(false);");
          writer.WriteLine("return;");
          writer.CloseBody();
@@ -365,6 +366,7 @@ internal sealed class PipelineAspNetEndpointRenderer(
          writer.WriteLine();
          writer.WriteLineInterpolated($"if (!PipelineContextHelper.TryAuthorize(ctx, http.RequestServices, global::Beskar.Pipelines.{prefix}PipelineCompiled.__StreamAuth_{index}, out var authError))");
          writer.OpenBody();
+         writer.WriteLineInterpolated($"await PipelineContextHelper.NotifyAuthorizationFailureAsync<{streamHandler.QueryTypeGlobalName}>(ctx, http.RequestServices, \"{PipelineGenerator.EscapeString(streamHandler.QueryDisplayName)}\", authError, ct).ConfigureAwait(false);");
          writer.WriteLine("await http.WritePipelineErrorAsync(authError, ct).ConfigureAwait(false);");
          writer.WriteLine("return;");
          writer.CloseBody();

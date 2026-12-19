@@ -1,0 +1,150 @@
+using Beskar.Audit.Contracts.Interfaces;
+using Beskar.Pipelines.Audit.Attributes;
+using Beskar.Pipelines.Audit.Enums;
+using Beskar.Pipelines.Audit.Internal;
+using Beskar.Pipelines.Audit.Models;
+using Beskar.Pipelines.Audit.Options;
+using Beskar.Pipelines.Contracts.Attributes;
+using Beskar.Pipelines.Contracts.Enums;
+using Beskar.Pipelines.Contracts.Interfaces;
+using Beskar.Pipelines.Contracts.Models;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Beskar.Pipelines.Audit.Stages;
+
+/// <summary>
+/// Compile-time conditional compliance stage running ahead of <c>AuthorizationStage</c> (order 290) to record
+/// <c>Unauthorized</c> (<c>401</c>) and <c>Forbidden</c> (<c>403</c>) denials on <see cref="AuditedAttribute"/> requests.
+/// </summary>
+[PipelineStage(290, RequiresAttribute = typeof(AuditedAttribute))]
+public sealed class AuditAuthorizationStage<TRequest, TResponse> : IPipelineStage<TRequest, TResponse>
+{
+   private readonly IAuditRecorder? _directRecorder;
+   private readonly IServiceScopeFactory? _scopeFactory;
+   private readonly PipelineAuditOptions _options;
+   private readonly TimeProvider _timeProvider;
+   private readonly AuditStageMetadata _metadata;
+
+   /// <summary>Initializes an <see cref="AuditAuthorizationStage{TRequest, TResponse}"/>.</summary>
+   public AuditAuthorizationStage(
+      IServiceScopeFactory scopeFactory,
+      PipelineAuditOptions? options = null,
+      TimeProvider? timeProvider = null)
+   {
+      ArgumentNullException.ThrowIfNull(scopeFactory);
+
+      _options = options ?? new PipelineAuditOptions();
+      _directRecorder = _options.DirectRecorder;
+      _scopeFactory = _directRecorder is null ? scopeFactory : null;
+      _timeProvider = timeProvider ?? TimeProvider.System;
+      _metadata = AuditStageRecorder.ResolveMetadata(
+         AuditTypeMetadataCache<TRequest>.Attribute,
+         AuditTypeMetadataCache<TRequest>.DefaultEventCode,
+         _options);
+   }
+
+   /// <inheritdoc />
+   public ValueTask<TResponse> ExecuteAsync<TNext>(
+      TRequest request,
+      PipelineContext context,
+      TNext next,
+      CancellationToken ct)
+      where TNext : struct, IPipelineNext<TRequest, TResponse>
+   {
+      if (!_options.RecordAuthorizationFailures || !_metadata.RecordFailures)
+      {
+         return next.InvokeAsync(request, context, ct);
+      }
+
+      var startTimestamp = _timeProvider.GetTimestamp();
+      var pending = next.InvokeAsync(request, context, ct);
+
+      if (pending.IsCompletedSuccessfully)
+      {
+         var response = pending.Result;
+
+         if (!IsUnrecordedAuthDenial(response, context, out var error))
+         {
+            return new ValueTask<TResponse>(response);
+         }
+
+         return RecordDenialAndReturnAsync(request, context, response, error, startTimestamp, ct);
+      }
+
+      return AwaitAndRecordIfDeniedAsync(request, context, pending, startTimestamp, ct);
+   }
+
+   private async ValueTask<TResponse> AwaitAndRecordIfDeniedAsync(
+      TRequest request,
+      PipelineContext context,
+      ValueTask<TResponse> pending,
+      long startTimestamp,
+      CancellationToken ct)
+   {
+      var response = await pending.ConfigureAwait(false);
+
+      if (IsUnrecordedAuthDenial(response, context, out var error))
+      {
+         var durationMs = _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
+         await AuditStageRecorder.RecordExecutionAsync(
+            request,
+            AuditTypeMetadataCache<TRequest>.RequestTypeName,
+            _metadata,
+            _options,
+            _directRecorder,
+            _scopeFactory,
+            context,
+            PipelineAuditOutcome.Failed,
+            _options.AuthorizationFailureSeverity,
+            durationMs,
+            error,
+            exception: null,
+            ct).ConfigureAwait(false);
+      }
+
+      return response;
+   }
+
+   private async ValueTask<TResponse> RecordDenialAndReturnAsync(
+      TRequest request,
+      PipelineContext context,
+      TResponse response,
+      PipelineError error,
+      long startTimestamp,
+      CancellationToken ct)
+   {
+      var durationMs = _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
+      await AuditStageRecorder.RecordExecutionAsync(
+         request,
+         AuditTypeMetadataCache<TRequest>.RequestTypeName,
+         _metadata,
+         _options,
+         _directRecorder,
+         _scopeFactory,
+         context,
+         PipelineAuditOutcome.Failed,
+         _options.AuthorizationFailureSeverity,
+         durationMs,
+         error,
+         exception: null,
+         ct).ConfigureAwait(false);
+
+      return response;
+   }
+
+   private static bool IsUnrecordedAuthDenial(TResponse response, PipelineContext context, out PipelineError error)
+   {
+      if (response is IPipelineResultInspectable inspectable
+         && inspectable.TryGetError(out error)
+         && error.Kind is PipelineErrorKind.Unauthorized or PipelineErrorKind.Forbidden
+         && !context.TryGetItem<bool>(AuditStageRecorder.AuthFailureRecordedKey, out _))
+      {
+         return true;
+      }
+
+      error = default;
+      return false;
+   }
+}

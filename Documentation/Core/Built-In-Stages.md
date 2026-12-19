@@ -12,6 +12,7 @@ Stages execute in ascending `Order`. Conditional stages are omitted completely f
 | `200` | `LanguageResolutionStage` | Global | Negotiates BCP-47 language from cookie -> `Accept-Language` -> default language (`en`, `de`, `es` built in). |
 | `220` | `TimeoutStage` | `[PipelineTimeout(ms)]` | Cancels linked `CancellationToken` via `TimeProvider` and returns localized `Unavailable` (`pipeline.timeout`). |
 | `240` | `RetryStage` | `[PipelineRetry(max, delayMs)]` | Exponential backoff retry on transient `Unavailable` errors using `TimeProvider`. |
+| `290` | `AuditAuthorizationStage` *(adapter)* | `[Audited]` | Records `Unauthorized`/`Forbidden` access denials on audited requests (`RecordAuthorizationFailures = true`). |
 | `300` | `AuthorizationStage` | `[Authorize]` (`HonorAllowAnonymous`) | Authenticates cookie/Bearer token, checks roles/scopes, populates `context.Principal`. |
 | `310` | `FeatureGateStage` *(adapter)* | `[FeatureGate("key")]` | Evaluates `Beskar.FeatureFlags` with populated principal before consuming quotas. |
 | `320` | `ValidationStage` | `IValidatable` | Allocation-free `TryValidate(localizer, language, out error)` short-circuit after auth and feature gating. |

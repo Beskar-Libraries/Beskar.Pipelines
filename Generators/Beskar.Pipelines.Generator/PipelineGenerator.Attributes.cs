@@ -51,6 +51,7 @@ public sealed partial class PipelineGenerator
       "Beskar.Pipelines.Stages.LanguageResolutionStage`2",
       "Beskar.Pipelines.Stages.TimeoutStage`2",
       "Beskar.Pipelines.Stages.RetryStage`2",
+      "Beskar.Pipelines.Audit.Stages.AuditAuthorizationStage`2",
       "Beskar.Pipelines.Stages.AuthorizationStage`2",
       "Beskar.Pipelines.FeatureFlags.Stages.FeatureGateStage`2",
       "Beskar.Pipelines.Stages.ValidationStage`2",
