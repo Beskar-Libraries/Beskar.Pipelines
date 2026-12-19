@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
 
@@ -115,18 +116,71 @@ public sealed class PipelineEventDispatch<TEvent>
       else if (_invokers.Length > 1)
       {
          var tasks = new Task[_invokers.Length];
+         List<Exception>? syncExceptions = null;
+         var startedCount = 0;
 
          for (var i = 0; i < _invokers.Length; i++)
          {
-            tasks[i] = _invokers[i].InvokeParallelAsync(domainEvent, context, services, ct).AsTask();
+            try
+            {
+               tasks[startedCount] = _invokers[i].InvokeParallelAsync(domainEvent, context, services, ct).AsTask();
+               startedCount++;
+            }
+            catch (Exception ex)
+            {
+               syncExceptions ??= [];
+               syncExceptions.Add(ex);
+            }
          }
 
-         await Task.WhenAll(tasks).ConfigureAwait(false);
+         if (syncExceptions is null)
+         {
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+         }
+         else
+         {
+            await AwaitStartedAndRethrowAsync(tasks, startedCount, syncExceptions).ConfigureAwait(false);
+         }
       }
 
       if (_distributedTopic is not null && bridge is not null)
       {
          await bridge.PublishAsync(_distributedTopic, domainEvent, context, ct).ConfigureAwait(false);
       }
+   }
+
+   private static async ValueTask AwaitStartedAndRethrowAsync(
+      Task[] tasks,
+      int startedCount,
+      List<Exception> syncExceptions)
+   {
+      if (startedCount > 0)
+      {
+         var started = startedCount == tasks.Length ? tasks : tasks[..startedCount];
+         var whenAll = Task.WhenAll(started);
+
+         try
+         {
+            await whenAll.ConfigureAwait(false);
+         }
+         catch (Exception ex)
+         {
+            if (whenAll.Exception is { InnerExceptions.Count: > 0 } agg)
+            {
+               syncExceptions.AddRange(agg.InnerExceptions);
+            }
+            else
+            {
+               syncExceptions.Add(ex);
+            }
+         }
+      }
+
+      if (syncExceptions.Count == 1)
+      {
+         ExceptionDispatchInfo.Capture(syncExceptions[0]).Throw();
+      }
+
+      throw new AggregateException(syncExceptions);
    }
 }

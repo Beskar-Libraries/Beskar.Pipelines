@@ -41,6 +41,7 @@ public sealed class PipelineContextPool
    public void Return(PipelineContext context)
    {
       ArgumentNullException.ThrowIfNull(context);
+
       _pool.Return(context);
    }
 }
