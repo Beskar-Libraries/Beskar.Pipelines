@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <Title>Beskar.Pipelines</Title>
+      <Description>Ultra-fast, NativeAOT-ready, compile-time struct-continuation command, query, streaming, and event pipeline engine with built-in auth, localization, rate limiting, idempotency, caching, resilience, and bundled Roslyn source generator.</Description>
+      <IsPackable>true</IsPackable>
+      <GenerateDocumentationFile>true</GenerateDocumentationFile>
+      <IsAotCompatible>true</IsAotCompatible>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\Beskar.Pipelines.Contracts\Beskar.Pipelines.Contracts.csproj" />
+      <ProjectReference Include="..\..\Generators\Beskar.Pipelines.Generator\Beskar.Pipelines.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="Beskar.Memory" />
+      <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <InternalsVisibleTo Include="Beskar.Pipelines.Tests" />
+      <InternalsVisibleTo Include="Beskar.Pipelines.AspNetCore" />
+      <InternalsVisibleTo Include="Beskar.Pipelines.Mqtt" />
+      <InternalsVisibleTo Include="Beskar.Pipelines.Audit" />
+      <InternalsVisibleTo Include="Beskar.Pipelines.FeatureFlags" />
+   </ItemGroup>
+
+   <PropertyGroup>
+      <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackAnalyzer</TargetsForTfmSpecificContentInPackage>
+   </PropertyGroup>
+
+   <Target Name="PackAnalyzer">
+      <ItemGroup>
+         <TfmSpecificPackageFile Include="..\..\Generators\Beskar.Pipelines.Generator\bin\$(Configuration)\netstandard2.0\Beskar.Pipelines.Generator.dll" PackagePath="analyzers/dotnet/cs" />
+      </ItemGroup>
+   </Target>
+
+</Project>

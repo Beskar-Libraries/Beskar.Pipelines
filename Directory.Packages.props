@@ -1,0 +1,26 @@
+<Project>
+   <PropertyGroup>
+      <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+      <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+   </PropertyGroup>
+   <ItemGroup>
+      <PackageVersion Include="BenchmarkDotNet" Version="0.16.0-preview.2" />
+      <PackageVersion Include="Beskar.Audit" Version="11.0.0" />
+      <PackageVersion Include="Beskar.Audit.Contracts" Version="11.0.0" />
+      <PackageVersion Include="Beskar.FeatureFlags" Version="11.0.0" />
+      <PackageVersion Include="Beskar.FeatureFlags.Contracts" Version="11.0.0" />
+      <PackageVersion Include="Beskar.Memory" Version="11.0.0" />
+      <PackageVersion Include="Beskar.Memory.Code.EnumGenerator" Version="10.0.1" />
+      <PackageVersion Include="Beskar.Memory.Code.TypeIdGenerator" Version="10.0.1" />
+      <PackageVersion Include="Beskar.Mqtt.Client" Version="11.2.2" />
+      <PackageVersion Include="Beskar.Mqtt.Server" Version="11.2.2" />
+      <PackageVersion Include="Beskar.Networking.Transports.Memory" Version="11.2.2" />
+      <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.9.0" />
+      <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.9.0" />
+      <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
+      <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.100" />
+      <PackageVersion Include="PolySharp" Version="1.16.0" />
+      <PackageVersion Include="System.Memory" Version="4.6.3" />
+      <PackageVersion Include="TUnit" Version="1.75.0" />
+   </ItemGroup>
+</Project>

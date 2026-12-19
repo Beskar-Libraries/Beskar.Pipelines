@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <Title>Beskar.Pipelines.Contracts</Title>
+      <Description>Zero-reflection contracts, transport capabilities, attributes, enums, and models for Beskar.Pipelines.</Description>
+      <IsPackable>true</IsPackable>
+      <GenerateDocumentationFile>true</GenerateDocumentationFile>
+      <IsAotCompatible>true</IsAotCompatible>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <PackageReference Include="Beskar.Memory" />
+      <PackageReference Include="Beskar.Memory.Code.EnumGenerator" PrivateAssets="analyzers;build;buildTransitive" />
+      <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+   </ItemGroup>
+
+</Project>

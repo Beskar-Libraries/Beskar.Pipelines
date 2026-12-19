@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <Title>Beskar.Pipelines.Audit</Title>
+      <Description>Compile-time conditional Beskar.Audit compliance stage recording pipeline command executions, actors, tenants, correlation IDs, and outcomes into tamper-evident SHA-256 hash chains.</Description>
+      <IsPackable>true</IsPackable>
+      <GenerateDocumentationFile>true</GenerateDocumentationFile>
+      <IsAotCompatible>true</IsAotCompatible>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.Pipelines.Contracts\Beskar.Pipelines.Contracts.csproj" />
+      <ProjectReference Include="..\..\Core\Beskar.Pipelines\Beskar.Pipelines.csproj" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="Beskar.Audit" />
+      <PackageReference Include="Beskar.Audit.Contracts" />
+   </ItemGroup>
+
+</Project>

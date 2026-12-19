@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <Title>Beskar.Pipelines.FeatureFlags</Title>
+      <Description>Compile-time conditional Beskar.FeatureFlags gating stage enabling zero-allocation feature gates, tenant rollouts, and instant kill switches on pipeline requests and endpoints.</Description>
+      <IsPackable>true</IsPackable>
+      <GenerateDocumentationFile>true</GenerateDocumentationFile>
+      <IsAotCompatible>true</IsAotCompatible>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.Pipelines.Contracts\Beskar.Pipelines.Contracts.csproj" />
+      <ProjectReference Include="..\..\Core\Beskar.Pipelines\Beskar.Pipelines.csproj" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="Beskar.FeatureFlags" />
+      <PackageReference Include="Beskar.FeatureFlags.Contracts" />
+   </ItemGroup>
+
+</Project>

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <Title>Beskar.Pipelines.Mqtt</Title>
+      <Description>MQTT v5.0 distributed event bridge and cluster-wide token revocation synchronization adapter for Beskar.Pipelines powered by Beskar.Mqtt.</Description>
+      <IsPackable>true</IsPackable>
+      <GenerateDocumentationFile>true</GenerateDocumentationFile>
+      <IsAotCompatible>true</IsAotCompatible>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.Pipelines.Contracts\Beskar.Pipelines.Contracts.csproj" />
+      <ProjectReference Include="..\..\Core\Beskar.Pipelines\Beskar.Pipelines.csproj" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="Beskar.Memory" />
+      <PackageReference Include="Beskar.Mqtt.Client" />
+      <PackageReference Include="Beskar.Mqtt.Server" />
+   </ItemGroup>
+
+</Project>
