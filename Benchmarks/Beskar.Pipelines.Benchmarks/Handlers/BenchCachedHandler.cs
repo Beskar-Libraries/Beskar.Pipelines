@@ -1,0 +1,17 @@
+using Beskar.Pipelines.Benchmarks.Requests;
+using Beskar.Pipelines.Contracts.Attributes;
+using Beskar.Pipelines.Contracts.Interfaces;
+using Beskar.Pipelines.Contracts.Models;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Beskar.Pipelines.Benchmarks.Handlers;
+
+[PipelineHandler(ServiceLifetime.Singleton)]
+public sealed class BenchCachedHandler : IQueryHandler<BenchCachedQuery, PipelineResult<int>>
+{
+   public ValueTask<PipelineResult<int>> HandleAsync(
+      BenchCachedQuery query,
+      PipelineContext context,
+      CancellationToken ct)
+      => ValueTask.FromResult(PipelineResult<int>.Ok(query.Id * 3));
+}

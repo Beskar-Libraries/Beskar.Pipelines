@@ -32,4 +32,7 @@
       <Project Path="Examples/Beskar.Pipelines.Example.AspNetCore/Beskar.Pipelines.Example.AspNetCore.csproj" />
       <Project Path="Examples/Beskar.Pipelines.Example.FullStack/Beskar.Pipelines.Example.FullStack.csproj" />
    </Folder>
+   <Folder Name="/Benchmarks/">
+      <Project Path="Benchmarks/Beskar.Pipelines.Benchmarks/Beskar.Pipelines.Benchmarks.csproj" />
+   </Folder>
 </Solution>
