@@ -1,0 +1,179 @@
+using System.Diagnostics.CodeAnalysis;
+using System.IO.Pipelines;
+using Beskar.Pipelines.Contracts.Enums;
+using Beskar.Pipelines.Contracts.Interfaces;
+using Beskar.Pipelines.Contracts.Models;
+using Microsoft.AspNetCore.Http;
+
+namespace Beskar.Pipelines.AspNetCore.Transport;
+
+/// <summary>
+/// Poolable, framework-agnostic <see cref="ITransportContext"/>, <see cref="ICookieTransport"/>, <see cref="IInputPipeTransport"/>,
+/// and <see cref="IOutputPipeTransport"/> adapter over raw ASP.NET Core <see cref="HttpContext"/>.
+/// Requires zero ASP.NET Core authentication, localization, or rate-limiting middleware.
+/// </summary>
+public sealed class AspNetTransportContext : ITransportContext, ICookieTransport, IInputPipeTransport, IOutputPipeTransport
+{
+   private HttpContext? _http;
+
+   internal AspNetTransportContext()
+   {
+   }
+
+   /// <summary>Initializes a new <see cref="AspNetTransportContext"/> wrapping <paramref name="httpContext"/>.</summary>
+   public AspNetTransportContext(HttpContext httpContext)
+   {
+      Bind(httpContext);
+   }
+
+   private HttpContext Http => _http
+      ?? throw new InvalidOperationException("AspNetTransportContext is not currently bound to an HttpContext.");
+
+   /// <inheritdoc />
+   public string TransportName => "aspnet";
+
+   /// <inheritdoc />
+   public string CorrelationId
+   {
+      get
+      {
+         var http = Http;
+         return http.Request.Headers.TryGetValue("X-Correlation-Id", out var values) && values.Count > 0 && !string.IsNullOrWhiteSpace(values[0])
+            ? values[0]!
+            : http.TraceIdentifier;
+      }
+   }
+
+   /// <inheritdoc />
+   public string? RemoteAddress => Http.Connection.RemoteIpAddress?.ToString();
+
+   /// <inheritdoc />
+   public PipeReader InputPipe => Http.Request.BodyReader;
+
+   /// <inheritdoc />
+   public long? ContentLength => Http.Request.ContentLength;
+
+   /// <inheritdoc />
+   public string? ContentType => Http.Request.ContentType;
+
+   /// <inheritdoc />
+   public PipeWriter OutputPipe => Http.Response.BodyWriter;
+
+   /// <inheritdoc />
+   public void SetContentType(string contentType)
+   {
+      var response = Http.Response;
+
+      if (!response.HasStarted)
+      {
+         response.ContentType = contentType;
+      }
+   }
+
+   /// <summary>Binds this pooled adapter to <paramref name="httpContext"/>.</summary>
+   public void Bind(HttpContext httpContext)
+   {
+      ArgumentNullException.ThrowIfNull(httpContext);
+      _http = httpContext;
+   }
+
+   /// <summary>Clears the bound <see cref="HttpContext"/> before returning to the pool.</summary>
+   public void Reset()
+      => _http = null;
+
+   internal bool TryResetForPool()
+      => Interlocked.Exchange(ref _http, null) is not null;
+
+   /// <inheritdoc />
+   public bool TryGetMetadata(string key, [NotNullWhen(true)] out string? value)
+   {
+      if (Http.Request.Headers.TryGetValue(key, out var values) && values.Count > 0)
+      {
+         value = values.Count == 1 ? values[0] : values.ToString();
+         return value is not null;
+      }
+
+      value = null;
+      return false;
+   }
+
+   /// <inheritdoc />
+   public void SetResponseMetadata(string key, string value)
+   {
+      var response = Http.Response;
+
+      if (!response.HasStarted)
+      {
+         response.Headers[key] = value;
+      }
+   }
+
+   /// <inheritdoc />
+   public bool TryGetFeature<TFeature>([NotNullWhen(true)] out TFeature? feature)
+      where TFeature : class
+   {
+      if (this is TFeature matched)
+      {
+         feature = matched;
+         return true;
+      }
+
+      feature = null;
+      return false;
+   }
+
+   /// <inheritdoc />
+   public bool TryGetCookie(string name, [NotNullWhen(true)] out string? value)
+      => Http.Request.Cookies.TryGetValue(name, out value);
+
+   /// <inheritdoc />
+   public void SetCookie(string name, string value, in CookieSpec spec = default)
+   {
+      var response = Http.Response;
+
+      if (response.HasStarted)
+      {
+         return;
+      }
+
+      var options = new CookieOptions
+      {
+         Path = string.IsNullOrEmpty(spec.Path) ? "/" : spec.Path,
+         Domain = spec.Domain,
+         HttpOnly = spec.HttpOnly,
+         Secure = spec.Secure,
+         SameSite = MapSameSite(spec.SameSite),
+         MaxAge = spec.MaxAge
+      };
+
+      response.Cookies.Append(name, value, options);
+   }
+
+   /// <inheritdoc />
+   public void DeleteCookie(string name, string path = "/", string? domain = null)
+   {
+      var response = Http.Response;
+
+      if (response.HasStarted)
+      {
+         return;
+      }
+
+      var options = new CookieOptions
+      {
+         Path = string.IsNullOrEmpty(path) ? "/" : path,
+         Domain = domain
+      };
+
+      response.Cookies.Delete(name, options);
+   }
+
+   private static SameSiteMode MapSameSite(CookieSameSite sameSite)
+      => sameSite switch
+      {
+         CookieSameSite.None => SameSiteMode.None,
+         CookieSameSite.Lax => SameSiteMode.Lax,
+         CookieSameSite.Strict => SameSiteMode.Strict,
+         _ => SameSiteMode.Unspecified
+      };
+}

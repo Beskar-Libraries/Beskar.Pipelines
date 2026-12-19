@@ -1,0 +1,138 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+using Beskar.Pipelines.Contracts.Models;
+using Microsoft.AspNetCore.Http;
+
+namespace Beskar.Pipelines.AspNetCore.Http;
+
+/// <summary>
+/// Allocation-conscious, reflection-free parameter binding helpers invoked by compile-time generated HTTP endpoints.
+/// </summary>
+public static class PipelineHttpBindingHelper
+{
+   /// <summary>Extracts a raw string from route values.</summary>
+   public static bool TryGetRouteString(HttpContext http, string name, out string? value)
+   {
+      if (http.Request.RouteValues.TryGetValue(name, out var raw) && raw is not null)
+      {
+         value = Convert.ToString(raw, CultureInfo.InvariantCulture);
+         return value is not null;
+      }
+
+      value = null;
+      return false;
+   }
+
+   /// <summary>Extracts a raw string from query parameters.</summary>
+   public static bool TryGetQueryString(HttpContext http, string name, out string? value)
+   {
+      if (http.Request.Query.TryGetValue(name, out var values) && values.Count > 0)
+      {
+         value = values[0];
+         return value is not null;
+      }
+
+      value = null;
+      return false;
+   }
+
+   /// <summary>Extracts a raw string from request headers.</summary>
+   public static bool TryGetHeaderString(HttpContext http, string name, out string? value)
+   {
+      if (http.Request.Headers.TryGetValue(name, out var values) && values.Count > 0)
+      {
+         value = values.Count == 1 ? values[0] : values.ToString();
+         return value is not null;
+      }
+
+      value = null;
+      return false;
+   }
+
+   /// <summary>Extracts a raw string from request cookies.</summary>
+   public static bool TryGetCookieString(HttpContext http, string name, out string? value)
+      => http.Request.Cookies.TryGetValue(name, out value);
+
+   /// <summary>Parses a 32-bit integer using <see cref="CultureInfo.InvariantCulture"/>.</summary>
+   public static bool TryParseInt32(string? raw, out int value)
+      => int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+
+   /// <summary>Parses a 64-bit integer using <see cref="CultureInfo.InvariantCulture"/>.</summary>
+   public static bool TryParseInt64(string? raw, out long value)
+      => long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+
+   /// <summary>Parses a boolean value.</summary>
+   public static bool TryParseBoolean(string? raw, out bool value)
+      => bool.TryParse(raw, out value);
+
+   /// <summary>Parses a <see cref="Guid"/> using <see cref="CultureInfo.InvariantCulture"/>.</summary>
+   public static bool TryParseGuid(string? raw, out Guid value)
+      => Guid.TryParse(raw, CultureInfo.InvariantCulture, out value);
+
+   /// <summary>Parses a <see cref="double"/> using <see cref="CultureInfo.InvariantCulture"/>.</summary>
+   public static bool TryParseDouble(string? raw, out double value)
+      => double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+
+   /// <summary>Parses a <see cref="decimal"/> using <see cref="CultureInfo.InvariantCulture"/>.</summary>
+   public static bool TryParseDecimal(string? raw, out decimal value)
+      => decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out value);
+
+   /// <summary>Parses a <see cref="DateTimeOffset"/> using <see cref="CultureInfo.InvariantCulture"/> and ISO-8601 round-trip semantics.</summary>
+   public static bool TryParseDateTimeOffset(string? raw, out DateTimeOffset value)
+      => DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out value);
+
+   /// <summary>Parses a <see cref="DateOnly"/> using <see cref="CultureInfo.InvariantCulture"/>.</summary>
+   public static bool TryParseDateOnly(string? raw, out DateOnly value)
+      => DateOnly.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out value);
+
+   /// <summary>Parses a <see cref="TimeOnly"/> using <see cref="CultureInfo.InvariantCulture"/>.</summary>
+   public static bool TryParseTimeOnly(string? raw, out TimeOnly value)
+      => TimeOnly.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out value);
+
+   /// <summary>Parses a defined <typeparamref name="TEnum"/> value case-insensitively without accepting undefined integer values.</summary>
+   public static bool TryParseEnum<TEnum>(string? raw, out TEnum value)
+      where TEnum : struct, Enum
+      => Enum.TryParse(raw, ignoreCase: true, out value) && Enum.IsDefined(value);
+
+   /// <summary>Resolves a source-generated <see cref="JsonTypeInfo{T}"/> from <paramref name="context"/> with a clear error when unregistered.</summary>
+   public static JsonTypeInfo<T> GetRequiredTypeInfo<T>(JsonSerializerContext context)
+   {
+      ArgumentNullException.ThrowIfNull(context);
+
+      if (context.GetTypeInfo(typeof(T)) is JsonTypeInfo<T> info)
+      {
+         return info;
+      }
+
+      throw new InvalidOperationException($"Type '{typeof(T).FullName}' is not registered on JsonSerializerContext '{context.GetType().FullName}'. Add [JsonSerializable(typeof({typeof(T).Name}))].");
+   }
+
+   /// <summary>Deserializes a JSON request body cleanly using <paramref name="typeInfo"/>, returning a validation error on malformed JSON.</summary>
+   public static async ValueTask<(bool Success, T Value, PipelineError Error)> TryReadJsonBodyAsync<T>(
+      HttpContext http,
+      JsonTypeInfo<T> typeInfo,
+      CancellationToken ct)
+   {
+      try
+      {
+         var parsed = await JsonSerializer.DeserializeAsync(http.Request.Body, typeInfo, ct).ConfigureAwait(false);
+
+         if (parsed is null && default(T) is null)
+         {
+            return (false, default!, PipelineError.Validation("http.body_required", "Request body is required."));
+         }
+
+         return (true, parsed!, default);
+      }
+      catch (JsonException)
+      {
+         return (false, default!, PipelineError.Validation("http.invalid_json", "Request body contains invalid JSON."));
+      }
+   }
+
+   /// <summary>Creates a standardized binding validation error for a missing or invalid route, query, header, or cookie parameter.</summary>
+   public static PipelineError CreateBindingError(string source, string paramName)
+      => PipelineError.Validation("http.invalid_parameter", $"Missing or invalid {source} parameter '{paramName}'.");
+}
