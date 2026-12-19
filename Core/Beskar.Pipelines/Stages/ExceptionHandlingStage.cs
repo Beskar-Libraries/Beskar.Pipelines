@@ -83,7 +83,18 @@ public sealed class ExceptionHandlingStage<TRequest, TResponse> : IPipelineStage
    private TResponse HandleException(Exception ex, PipelineContext context)
    {
       _metrics?.RecordUnhandledException();
-      _observer?.OnException(ex, context.RequestName, context);
+
+      if (_observer is not null)
+      {
+         try
+         {
+            _observer.OnException(ex, context.RequestName, context);
+         }
+         catch
+         {
+            // ignored
+         }
+      }
 
       var message = _localizer.GetString(context.Language, "unexpected");
       return TResponse.FromError(PipelineError.Unexpected("pipeline.unexpected", message));

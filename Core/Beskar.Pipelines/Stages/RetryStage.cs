@@ -9,10 +9,12 @@ namespace Beskar.Pipelines.Stages;
 /// <summary>
 /// Compile-time conditional transient retry stage retrying <see cref="PipelineErrorKind.Unavailable"/> failures with exponential backoff and bounded jitter.
 /// </summary>
-[PipelineStage(240, RequiresAttribute = typeof(PipelineRetryAttribute))]
+[PipelineStage(490, RequiresAttribute = typeof(PipelineRetryAttribute))]
 public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, TResponse>
    where TResponse : IPipelineFailureFactory<TResponse>, IPipelineResultInspectable
 {
+   private const long MaxDelayMilliseconds = 86_400_000L;
+
    private readonly TimeProvider _timeProvider;
    private readonly PipelineMetrics? _metrics;
    private readonly Func<int, int> _jitterProvider;
@@ -40,6 +42,12 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
    {
       var policy = context.RetryPolicy;
       var maxAttempts = policy?.MaxAttempts ?? 1;
+
+      if (maxAttempts <= 1)
+      {
+         return next.InvokeAsync(request, context, ct);
+      }
+
       var baseDelayMs = policy?.BaseDelayMilliseconds ?? 0;
       var maxJitterMs = policy?.MaxJitterMilliseconds ?? -1;
 
@@ -50,7 +58,7 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
       {
          var response = first.Result;
 
-         if (maxAttempts <= 1 || !ShouldRetry(in response, context))
+         if (!ShouldRetry(in response, context))
          {
             return new ValueTask<TResponse>(response);
          }
@@ -109,8 +117,9 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
 
    private TimeSpan ComputeRetryDelay(int attempt, int baseDelayMs, int maxJitterMs)
    {
+      var safeBaseMs = Math.Max(0L, (long)baseDelayMs);
       var multiplier = 1L << Math.Min(attempt - 1, 10);
-      var backoffMs = (long)baseDelayMs * multiplier;
+      var backoffMs = Math.Min(MaxDelayMilliseconds, safeBaseMs * multiplier);
 
       if (maxJitterMs == 0)
       {
@@ -125,7 +134,8 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
          ? Math.Clamp(_jitterProvider(jitterBound + 1), 0, jitterBound)
          : 0;
 
-      return TimeSpan.FromMilliseconds(backoffMs + jitterMs);
+      var totalMs = Math.Min(MaxDelayMilliseconds, backoffMs + jitterMs);
+      return TimeSpan.FromMilliseconds(totalMs);
    }
 
    private static int DefaultJitter(int maxExclusive)
@@ -133,7 +143,8 @@ public sealed class RetryStage<TRequest, TResponse> : IPipelineStage<TRequest, T
 
    private static bool ShouldRetry(in TResponse response, PipelineContext context)
    {
-      if (context.SuppressRetry)
+      // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+      if (response is null || context.SuppressRetry)
       {
          return false;
       }

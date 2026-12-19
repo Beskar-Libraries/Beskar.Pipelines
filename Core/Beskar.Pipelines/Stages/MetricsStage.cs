@@ -37,7 +37,17 @@ public sealed class MetricsStage<TRequest, TResponse> : IPipelineStage<TRequest,
       }
 
       var start = context.StartedTimestamp != 0 ? context.StartedTimestamp : _timeProvider.GetTimestamp();
-      var task = next.InvokeAsync(request, context, ct);
+      ValueTask<TResponse> task;
+
+      try
+      {
+         task = next.InvokeAsync(request, context, ct);
+      }
+      catch
+      {
+         _metrics.RecordRequest(_timeProvider.GetElapsedTime(start).TotalMilliseconds);
+         throw;
+      }
 
       if (task.IsCompletedSuccessfully)
       {

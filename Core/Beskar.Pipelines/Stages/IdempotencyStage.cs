@@ -152,7 +152,7 @@ public sealed class IdempotencyStage<TRequest, TResponse> : IPipelineStage<TRequ
    {
       if (response is IPipelineResultInspectable inspectable
          && inspectable.TryGetError(out var error)
-         && (error.Kind == PipelineErrorKind.Unavailable || error.Kind == PipelineErrorKind.Unexpected))
+         && error.Kind is PipelineErrorKind.Unavailable or PipelineErrorKind.Unexpected or PipelineErrorKind.RateLimited)
       {
          _store.Abandon(scopedKey, leaseToken);
          return;

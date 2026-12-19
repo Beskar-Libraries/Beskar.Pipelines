@@ -1,4 +1,3 @@
-using System.Globalization;
 using Beskar.Pipelines.Contracts.Attributes;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
@@ -13,8 +12,6 @@ namespace Beskar.Pipelines.Stages;
 public sealed class RateLimitStage<TRequest, TResponse> : IPipelineStage<TRequest, TResponse>
    where TResponse : IPipelineFailureFactory<TResponse>
 {
-   private static readonly string[] CachedSmallIntegers = CreateSmallIntegerCache(1024);
-
    private readonly IRateLimiter _rateLimiter;
    private readonly IPipelineLocalizer _localizer;
    private readonly PipelineMetrics? _metrics;
@@ -58,12 +55,13 @@ public sealed class RateLimitStage<TRequest, TResponse> : IPipelineStage<TReques
          out var retryAfterSeconds);
 
       context.Transport.SetResponseMetadata("X-RateLimit-Limit", policy.PermitsText);
-      context.Transport.SetResponseMetadata("X-RateLimit-Remaining", FormatInt(remaining));
+      context.Transport.SetResponseMetadata("X-RateLimit-Remaining", RateLimitFormattingCache.FormatInt(remaining));
 
       if (!allowed)
       {
          _metrics?.RecordRateLimitHit();
-         context.Transport.SetResponseMetadata("Retry-After", FormatInt(retryAfterSeconds));
+         context.Transport.SetResponseMetadata("Retry-After", RateLimitFormattingCache.FormatInt(retryAfterSeconds));
+
          var msg = _localizer.GetString(context.Language, "ratelimit.exceeded");
          return ValueTask.FromResult(TResponse.FromError(PipelineError.RateLimited("ratelimit.exceeded", msg, retryAfterSeconds)));
       }
@@ -83,22 +81,5 @@ public sealed class RateLimitStage<TRequest, TResponse> : IPipelineStage<TReques
       return string.IsNullOrWhiteSpace(remote)
          ? "anon"
          : string.Concat("ip:", remote.Trim());
-   }
-
-   private static string FormatInt(int value)
-      => (uint)value < (uint)CachedSmallIntegers.Length
-         ? CachedSmallIntegers[value]
-         : value.ToString(CultureInfo.InvariantCulture);
-
-   private static string[] CreateSmallIntegerCache(int maxInclusive)
-   {
-      var arr = new string[maxInclusive + 1];
-
-      for (var i = 0; i < arr.Length; i++)
-      {
-         arr[i] = i.ToString(CultureInfo.InvariantCulture);
-      }
-
-      return arr;
    }
 }

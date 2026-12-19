@@ -18,6 +18,7 @@ public sealed class LanguageResolutionStage<TRequest, TResponse> : IPipelineStag
    public LanguageResolutionStage(LanguageOptions options)
    {
       ArgumentNullException.ThrowIfNull(options);
+
       _options = options;
    }
 
