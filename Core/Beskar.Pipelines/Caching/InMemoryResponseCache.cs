@@ -29,15 +29,23 @@ public sealed class InMemoryResponseCache : IResponseCache
    {
       if (_entries.TryGetValue(key, out var entry))
       {
-         var nowUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
+         var nowTicks = _timeProvider.GetUtcNow().UtcTicks;
 
-         if (entry.ExpiresAtUnixSeconds > nowUnix && entry.Value is TResponse typed)
+         if (entry.ExpiresAtUtcTicks > nowTicks)
          {
-            value = typed;
-            return true;
-         }
+            if (entry.Value is TResponse typed)
+            {
+               value = typed;
+               return true;
+            }
 
-         if (entry.ExpiresAtUnixSeconds <= nowUnix)
+            if (entry.Value is null && default(TResponse) is null)
+            {
+               value = default!;
+               return true;
+            }
+         }
+         else
          {
             _entries.TryRemove(new KeyValuePair<string, ResponseCacheEntry>(key, entry));
          }
@@ -52,18 +60,27 @@ public sealed class InMemoryResponseCache : IResponseCache
    {
       ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-      var nowUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
-      var expUnix = nowUnix + Math.Max(1L, (long)ttl.TotalSeconds);
+      if (ttl <= TimeSpan.Zero)
+      {
+         _entries.TryRemove(key, out _);
+         return;
+      }
+
+      var nowTicks = _timeProvider.GetUtcNow().UtcTicks;
+      var ttlTicks = ttl.Ticks;
+      var expTicks = nowTicks > DateTimeOffset.MaxValue.UtcTicks - ttlTicks
+         ? DateTimeOffset.MaxValue.UtcTicks
+         : nowTicks + ttlTicks;
 
       if (_entries.Count >= _maxEntries && !_entries.ContainsKey(key))
       {
-         PruneOrEvict(nowUnix);
+         PruneOrEvict(nowTicks);
       }
 
-      _entries[key] = new ResponseCacheEntry(expUnix, value);
+      _entries[key] = new ResponseCacheEntry(expTicks, value);
    }
 
-   private void PruneOrEvict(long nowUnix)
+   private void PruneOrEvict(long nowTicks)
    {
       if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
       {
@@ -74,7 +91,7 @@ public sealed class InMemoryResponseCache : IResponseCache
       {
          foreach (var pair in _entries)
          {
-            if (pair.Value.ExpiresAtUnixSeconds <= nowUnix)
+            if (pair.Value.ExpiresAtUtcTicks <= nowTicks)
             {
                _entries.TryRemove(pair);
             }

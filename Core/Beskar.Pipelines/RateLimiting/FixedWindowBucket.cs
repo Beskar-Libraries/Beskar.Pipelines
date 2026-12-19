@@ -8,22 +8,48 @@ internal sealed class FixedWindowBucket
    private int _windowSeconds;
    private int _permits;
    private int _count;
+   private bool _removed;
 
-   public bool IsExpired(long nowSeconds)
+   public bool TryMarkRemovedIfExpired(long nowSeconds)
    {
       lock (_lock)
       {
-         return _windowStartSeconds != long.MinValue && (nowSeconds - _windowStartSeconds) >= _windowSeconds;
+         if (_removed || _windowStartSeconds == long.MinValue)
+         {
+            return false;
+         }
+
+         if ((nowSeconds - _windowStartSeconds) >= _windowSeconds || nowSeconds < _windowStartSeconds)
+         {
+            _removed = true;
+            return true;
+         }
+
+         return false;
       }
    }
 
-   public bool IsExhausted(long nowSeconds)
+   public bool TryMarkRemovedIfNotExhausted(long nowSeconds)
    {
       lock (_lock)
       {
-         return _windowStartSeconds != long.MinValue
+         if (_removed)
+         {
+            return false;
+         }
+
+         var isExhausted = _windowStartSeconds != long.MinValue
+            && nowSeconds >= _windowStartSeconds
             && (nowSeconds - _windowStartSeconds) < _windowSeconds
             && _count >= _permits;
+
+         if (isExhausted)
+         {
+            return false;
+         }
+
+         _removed = true;
+         return true;
       }
    }
 
@@ -31,16 +57,33 @@ internal sealed class FixedWindowBucket
       long nowSeconds,
       int permits,
       int windowSeconds,
+      out bool wasRemoved,
       out int remaining,
       out int retryAfterSeconds)
    {
       lock (_lock)
       {
-         if (_windowStartSeconds == long.MinValue || (nowSeconds - _windowStartSeconds) >= windowSeconds)
+         if (_removed)
+         {
+            wasRemoved = true;
+            remaining = 0;
+            retryAfterSeconds = 0;
+            return false;
+         }
+
+         wasRemoved = false;
+
+         if (_windowStartSeconds == long.MinValue
+            || nowSeconds < _windowStartSeconds
+            || (nowSeconds - _windowStartSeconds) >= windowSeconds)
          {
             _windowStartSeconds = nowSeconds;
             _windowSeconds = windowSeconds;
             _count = 0;
+         }
+         else
+         {
+            _windowSeconds = windowSeconds;
          }
 
          _permits = permits;
@@ -55,7 +98,8 @@ internal sealed class FixedWindowBucket
 
          remaining = 0;
          var elapsed = nowSeconds - _windowStartSeconds;
-         retryAfterSeconds = (int)Math.Max(1, windowSeconds - elapsed);
+         var remainingSeconds = windowSeconds - elapsed;
+         retryAfterSeconds = (int)Math.Clamp(remainingSeconds, 1L, windowSeconds);
          return false;
       }
    }

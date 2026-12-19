@@ -37,25 +37,35 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
       var key = new RateLimitKey(bucket, partitionKey);
       var nowSeconds = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
 
-      if (!_buckets.TryGetValue(key, out var state))
+      while (true)
       {
-         if (_buckets.Count >= _maxTrackedKeys)
+         if (!_buckets.TryGetValue(key, out var state))
          {
-            var pruned = TryPruneOrEvict(nowSeconds);
-
-            if ((pruned && _buckets.Count >= _maxTrackedKeys)
-               || _buckets.Count >= _maxTrackedKeys + Math.Max(8, _maxTrackedKeys / 8))
+            if (_buckets.Count >= _maxTrackedKeys)
             {
-               remaining = 0;
-               retryAfterSeconds = clampedWindow;
-               return false;
+               var pruned = TryPruneOrEvict(nowSeconds);
+
+               if ((pruned && _buckets.Count >= _maxTrackedKeys)
+                  || _buckets.Count >= _maxTrackedKeys + Math.Max(8, _maxTrackedKeys / 8))
+               {
+                  remaining = 0;
+                  retryAfterSeconds = clampedWindow;
+                  return false;
+               }
             }
+
+            state = _buckets.GetOrAdd(key, static _ => new FixedWindowBucket());
          }
 
-         state = _buckets.GetOrAdd(key, static _ => new FixedWindowBucket());
-      }
+         var acquired = state.TryAcquire(nowSeconds, clampedPermits, clampedWindow, out var wasRemoved, out remaining, out retryAfterSeconds);
 
-      return state.TryAcquire(nowSeconds, clampedPermits, clampedWindow, out remaining, out retryAfterSeconds);
+         if (!wasRemoved)
+         {
+            return acquired;
+         }
+
+         _buckets.TryRemove(new KeyValuePair<RateLimitKey, FixedWindowBucket>(key, state));
+      }
    }
 
    private bool TryPruneOrEvict(long nowSeconds)
@@ -69,7 +79,7 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
       {
          foreach (var pair in _buckets)
          {
-            if (pair.Value.IsExpired(nowSeconds))
+            if (pair.Value.TryMarkRemovedIfExpired(nowSeconds))
             {
                _buckets.TryRemove(pair);
             }
@@ -85,13 +95,16 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
 
          foreach (var pair in _buckets)
          {
-            if (!pair.Value.IsExhausted(nowSeconds) && _buckets.TryRemove(pair))
+            if (pair.Value.TryMarkRemovedIfNotExhausted(nowSeconds))
             {
-               evicted++;
-
-               if (evicted >= targetEvictions)
+               if (_buckets.TryRemove(pair))
                {
-                  break;
+                  evicted++;
+
+                  if (evicted >= targetEvictions)
+                  {
+                     break;
+                  }
                }
             }
          }
