@@ -33,7 +33,7 @@ public sealed class HmacAuthenticationTests
       await Assert.That(resolved.DisplayName).IsEqualTo("Din Djarin");
       await Assert.That(resolved.TenantId).IsEqualTo("tenant-eu");
       await Assert.That(resolved.TokenId).IsEqualTo("tok-1");
-      await Assert.That(resolved.PartitionKey).IsEqualTo("tenant-eu:user-1");
+      await Assert.That(resolved.PartitionKey).IsEqualTo("t:9:tenant-eu|u:6:user-1");
       await Assert.That(resolved.HasRole("admin")).IsTrue();
       await Assert.That(resolved.HasAllScopes(["orders:write", "orders:read"])).IsTrue();
    }

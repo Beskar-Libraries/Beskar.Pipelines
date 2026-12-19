@@ -87,7 +87,7 @@ internal sealed class PipelineDispatchRenderer(
          if (h.Idempotency.IsRequired)
          {
             var idem = h.Idempotency;
-            EmitIdempotencyField(ref writer, i, h.RequestDisplayName, in idem);
+            EmitIdempotencyField(ref writer, i, h.RequestTypeGlobalName, in idem);
             hasStaticFields = true;
          }
 
@@ -101,7 +101,7 @@ internal sealed class PipelineDispatchRenderer(
          if (h.ResponseCache.IsRequired)
          {
             var cache = h.ResponseCache;
-            EmitResponseCacheField(ref writer, i, h.RequestDisplayName, in cache);
+            EmitResponseCacheField(ref writer, i, h.RequestTypeGlobalName, in cache);
             hasStaticFields = true;
          }
 
@@ -319,9 +319,9 @@ internal sealed class PipelineDispatchRenderer(
       writer.WriteLineInterpolated($"internal static readonly RateLimitPolicy __Rate_{index} = new(\"{bucketLit}\", {permits}, {window}, {byPrincipal});");
    }
 
-   private static void EmitIdempotencyField(ref CodeTextWriter writer, int index, string requestName, in IdempotencyMetadataSpec idem)
+   private static void EmitIdempotencyField(ref CodeTextWriter writer, int index, string requestTypeGlobalName, in IdempotencyMetadataSpec idem)
    {
-      var prefixLit = PipelineGenerator.EscapeString(requestName);
+      var prefixLit = PipelineGenerator.EscapeString(requestTypeGlobalName);
       var ttl = idem.TtlSeconds.ToString(CultureInfo.InvariantCulture);
       var reqKey = idem.RequireKey ? "true" : "false";
 
@@ -336,9 +336,9 @@ internal sealed class PipelineDispatchRenderer(
       writer.WriteLineInterpolated($"internal static readonly ConcurrencyLimitPolicy __Conc_{index} = new(\"{bucketLit}\", {max});");
    }
 
-   private static void EmitResponseCacheField(ref CodeTextWriter writer, int index, string requestName, in ResponseCacheMetadataSpec cache)
+   private static void EmitResponseCacheField(ref CodeTextWriter writer, int index, string requestTypeGlobalName, in ResponseCacheMetadataSpec cache)
    {
-      var prefixLit = PipelineGenerator.EscapeString(requestName);
+      var prefixLit = PipelineGenerator.EscapeString(requestTypeGlobalName);
       var ttl = cache.TtlSeconds.ToString(CultureInfo.InvariantCulture);
       var lang = cache.VaryByLanguage ? "true" : "false";
       var princ = cache.VaryByPrincipal ? "true" : "false";

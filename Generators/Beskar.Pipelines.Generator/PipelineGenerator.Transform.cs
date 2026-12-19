@@ -384,6 +384,15 @@ public sealed partial class PipelineGenerator
             }
          }
 
+         if (h.ResponseCache.IsRequired && h.ResponseCache.HasUnsafeCacheKey)
+         {
+            diagBuilder.Add(
+               UnsafeResponseCacheKeyRule.Id,
+               h.Location?.ToLocation(),
+               h.RequestDisplayName);
+            stageMismatch = true;
+         }
+
          if (!stageMismatch)
          {
             validHandlers.Add(h with { Location = null });
@@ -863,6 +872,11 @@ public sealed partial class PipelineGenerator
          {
             requestIfaces.Add(GetMetadataName(allIfaces[i]));
          }
+
+         if (responseCache.IsRequired && IsUnsafeCacheKeyType(reqNamed))
+         {
+            responseCache = responseCache with { HasUnsafeCacheKey = true };
+         }
       }
 
       var implementsFailureFactory = responseType is INamedTypeSymbol respNamed
@@ -1036,6 +1050,75 @@ public sealed partial class PipelineGenerator
       }
 
       return new ResponseCacheMetadataSpec(true, ttlSeconds, varyByLanguage, varyByPrincipal);
+   }
+
+   private static bool IsUnsafeCacheKeyType(INamedTypeSymbol reqNamed)
+   {
+      if (reqNamed.IsRecord || ImplementsInterface(reqNamed, CacheKeyableInterfaceMetadata))
+      {
+         return false;
+      }
+
+      if (reqNamed.TypeKind != TypeKind.Class && reqNamed.TypeKind != TypeKind.Struct)
+      {
+         return false;
+      }
+
+      if (OverridesObjectToString(reqNamed))
+      {
+         return false;
+      }
+
+      return HasInstanceState(reqNamed);
+   }
+
+   private static bool OverridesObjectToString(INamedTypeSymbol symbol)
+   {
+      for (var current = symbol;
+         current is not null && current.SpecialType != SpecialType.System_Object && current.SpecialType != SpecialType.System_ValueType;
+         current = current.BaseType)
+      {
+         var members = current.GetMembers("ToString");
+
+         for (var i = 0; i < members.Length; i++)
+         {
+            if (members[i] is IMethodSymbol method
+               && !method.IsStatic
+               && method.IsOverride
+               && method.Parameters.Length == 0
+               && method.ReturnType.SpecialType == SpecialType.System_String)
+            {
+               return true;
+            }
+         }
+      }
+
+      return false;
+   }
+
+   private static bool HasInstanceState(INamedTypeSymbol symbol)
+   {
+      for (var current = symbol;
+         current is not null && current.SpecialType != SpecialType.System_Object && current.SpecialType != SpecialType.System_ValueType;
+         current = current.BaseType)
+      {
+         var members = current.GetMembers();
+
+         for (var i = 0; i < members.Length; i++)
+         {
+            if (members[i] is IPropertySymbol prop && !prop.IsStatic)
+            {
+               return true;
+            }
+
+            if (members[i] is IFieldSymbol field && !field.IsStatic)
+            {
+               return true;
+            }
+         }
+      }
+
+      return false;
    }
 
    private static RetryMetadataSpec ExtractRetryMetadata(AttributeData attr)

@@ -142,4 +142,123 @@ public sealed class PipelineGeneratorDiagnosticsTests
 
       await Assert.That(bp0004Count).IsGreaterThanOrEqualTo(2);
    }
+
+   [Test]
+   public async Task NonRecordStatefulCachedQueryWithoutCacheKeyEmitsBP0005()
+   {
+      const string source = """
+         using System.Threading;
+         using System.Threading.Tasks;
+         using Beskar.Pipelines.Contracts.Attributes;
+         using Beskar.Pipelines.Contracts.Interfaces;
+         using Beskar.Pipelines.Contracts.Models;
+
+         namespace Sample;
+
+         [CacheResponse(60)]
+         public sealed class UnsafeCachedClassQuery : IQuery<PipelineResult<string>>
+         {
+            public int OrderId { get; init; }
+         }
+
+         public sealed class UnsafeCachedClassHandler : IQueryHandler<UnsafeCachedClassQuery, PipelineResult<string>>
+         {
+            public ValueTask<PipelineResult<string>> HandleAsync(UnsafeCachedClassQuery q, PipelineContext c, CancellationToken ct)
+               => ValueTask.FromResult(PipelineResult<string>.Ok("ok"));
+         }
+
+         [CacheResponse(60)]
+         public sealed class SafeKeyableCachedQuery : IQuery<PipelineResult<string>>, ICacheKeyable
+         {
+            public int OrderId { get; init; }
+            public string GetCacheKey() => OrderId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+         }
+
+         public sealed class SafeKeyableCachedHandler : IQueryHandler<SafeKeyableCachedQuery, PipelineResult<string>>
+         {
+            public ValueTask<PipelineResult<string>> HandleAsync(SafeKeyableCachedQuery q, PipelineContext c, CancellationToken ct)
+               => ValueTask.FromResult(PipelineResult<string>.Ok("ok"));
+         }
+
+         [CacheResponse(60)]
+         public sealed class SafeStatelessCachedQuery : IQuery<PipelineResult<string>>;
+
+         public sealed class SafeStatelessCachedHandler : IQueryHandler<SafeStatelessCachedQuery, PipelineResult<string>>
+         {
+            public ValueTask<PipelineResult<string>> HandleAsync(SafeStatelessCachedQuery q, PipelineContext c, CancellationToken ct)
+               => ValueTask.FromResult(PipelineResult<string>.Ok("ok"));
+         }
+         """;
+
+      var (_, result) = GeneratorTestHarness.Run(GeneratorTestHarness.CreateCompilation(source));
+      var bp0005Count = result.Diagnostics.Count(static d => d.Id == "BP0005");
+
+      await Assert.That(bp0005Count).IsEqualTo(1);
+   }
+
+   [Test]
+   public async Task SameNamedCachedAndIdempotentRequestsAcrossNamespacesUseDistinctScopePrefixes()
+   {
+      const string source = """
+         using System.Threading;
+         using System.Threading.Tasks;
+         using Beskar.Pipelines.Contracts.Attributes;
+         using Beskar.Pipelines.Contracts.Interfaces;
+         using Beskar.Pipelines.Contracts.Models;
+
+         namespace Orders
+         {
+            [CacheResponse(60)]
+            public sealed record GetItemQuery(int Id) : IQuery<PipelineResult<string>>;
+
+            public sealed class GetItemHandler : IQueryHandler<GetItemQuery, PipelineResult<string>>
+            {
+               public ValueTask<PipelineResult<string>> HandleAsync(GetItemQuery q, PipelineContext c, CancellationToken ct)
+                  => ValueTask.FromResult(PipelineResult<string>.Ok("orders"));
+            }
+
+            [Idempotent(60)]
+            public sealed record CreateCommand(int Id) : ICommand<PipelineResult<string>>;
+
+            public sealed class CreateHandler : ICommandHandler<CreateCommand, PipelineResult<string>>
+            {
+               public ValueTask<PipelineResult<string>> HandleAsync(CreateCommand r, PipelineContext c, CancellationToken ct)
+                  => ValueTask.FromResult(PipelineResult<string>.Ok("orders"));
+            }
+         }
+
+         namespace Billing
+         {
+            [CacheResponse(60)]
+            public sealed record GetItemQuery(int Id) : IQuery<PipelineResult<string>>;
+
+            public sealed class GetItemHandler : IQueryHandler<GetItemQuery, PipelineResult<string>>
+            {
+               public ValueTask<PipelineResult<string>> HandleAsync(GetItemQuery q, PipelineContext c, CancellationToken ct)
+                  => ValueTask.FromResult(PipelineResult<string>.Ok("billing"));
+            }
+
+            [Idempotent(60)]
+            public sealed record CreateCommand(int Id) : ICommand<PipelineResult<string>>;
+
+            public sealed class CreateHandler : ICommandHandler<CreateCommand, PipelineResult<string>>
+            {
+               public ValueTask<PipelineResult<string>> HandleAsync(CreateCommand r, PipelineContext c, CancellationToken ct)
+                  => ValueTask.FromResult(PipelineResult<string>.Ok("billing"));
+            }
+         }
+         """;
+
+      var (_, result) = GeneratorTestHarness.Run(GeneratorTestHarness.CreateCompilation(source));
+      var dispatchCode = result.GeneratedTrees
+         .First(static t => Path.GetFileName(t.FilePath) == "BeskarPipelines.Dispatch.g.cs")
+         .GetText()
+         .ToString();
+
+      await Assert.That(result.Diagnostics.Length).IsEqualTo(0);
+      await Assert.That(dispatchCode.Contains("new(\"global::Orders.GetItemQuery\"", StringComparison.Ordinal)).IsTrue();
+      await Assert.That(dispatchCode.Contains("new(\"global::Billing.GetItemQuery\"", StringComparison.Ordinal)).IsTrue();
+      await Assert.That(dispatchCode.Contains("new(\"global::Orders.CreateCommand\"", StringComparison.Ordinal)).IsTrue();
+      await Assert.That(dispatchCode.Contains("new(\"global::Billing.CreateCommand\"", StringComparison.Ordinal)).IsTrue();
+   }
 }

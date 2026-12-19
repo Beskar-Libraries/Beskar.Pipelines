@@ -131,10 +131,10 @@ public sealed class ContractsModelsAndAttributesTests
    }
 
    [Test]
-   [Arguments("u1", "t1", "t1:u1")]
-   [Arguments("u1", null, "u1")]
-   [Arguments("u1", "", "u1")]
-   [Arguments("user-42", "tenant-99", "tenant-99:user-42")]
+   [Arguments("u1", "t1", "t:2:t1|u:2:u1")]
+   [Arguments("u1", null, "u:2:u1")]
+   [Arguments("u1", "", "u:2:u1")]
+   [Arguments("user-42", "tenant-99", "t:9:tenant-99|u:7:user-42")]
    public async Task PipelinePrincipalPartitionKeyReflectsTenantPresence(string userId, string? tenantId, string expectedPartition)
    {
       var principal = new PipelinePrincipal(userId, "Name", tenantId, ["admin", "ops"], ["r:a", "r:b"], DateTimeOffset.UtcNow.AddHours(1), "jti-1");
@@ -143,6 +143,21 @@ public sealed class ContractsModelsAndAttributesTests
       await Assert.That(principal.PartitionKey).IsEqualTo(expectedPartition);
       await Assert.That(PipelinePrincipal.Anonymous.IsAuthenticated).IsFalse();
       await Assert.That(PipelinePrincipal.Anonymous.PartitionKey).IsEqualTo(string.Empty);
+   }
+
+   [Test]
+   public async Task PipelinePrincipalPartitionKeyPreventsColonAndPipeCollisions()
+   {
+      var exp = DateTimeOffset.UtcNow.AddHours(1);
+      var p1 = new PipelinePrincipal("b:c", "A", "a", [], [], exp);
+      var p2 = new PipelinePrincipal("c", "B", "a:b", [], [], exp);
+      var p3 = new PipelinePrincipal("a:b:c", "C", null, [], [], exp);
+      var p4 = new PipelinePrincipal("t:1:a|u:3:b:c", "D", null, [], [], exp);
+      var p5 = new PipelinePrincipal("anon", "E", null, [], [], exp);
+
+      string[] keys = [p1.PartitionKey, p2.PartitionKey, p3.PartitionKey, p4.PartitionKey, p5.PartitionKey, "anon"];
+
+      await Assert.That(keys.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(keys.Length);
    }
 
    [Test]

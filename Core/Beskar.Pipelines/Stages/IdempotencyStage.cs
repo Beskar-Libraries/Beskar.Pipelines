@@ -1,3 +1,4 @@
+using System.Globalization;
 using Beskar.Pipelines.Contracts.Attributes;
 using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Interfaces;
@@ -18,6 +19,9 @@ public sealed class IdempotencyStage<TRequest, TResponse> : IPipelineStage<TRequ
 
    /// <summary>Response metadata or header written when a cached response is replayed.</summary>
    public const string ReplayHeaderName = "X-Idempotent-Replay";
+
+   /// <summary>Maximum allowed length for an <c>Idempotency-Key</c> value.</summary>
+   public const int MaxKeyLength = 256;
 
    private readonly IIdempotencyStore _store;
    private readonly IPipelineLocalizer _localizer;
@@ -64,11 +68,19 @@ public sealed class IdempotencyStage<TRequest, TResponse> : IPipelineStage<TRequ
          return next.InvokeAsync(request, context, ct);
       }
 
-      var owner = context.IsAuthenticated
-         ? context.Principal.PartitionKey
-         : (context.Transport.RemoteAddress ?? "anonymous");
+      var trimmedKey = rawKey.AsSpan().Trim();
 
-      var scopedKey = string.Concat(policy.ScopePrefix, ":", owner, ":", rawKey.Trim());
+      if (!IsValidIdempotencyKey(trimmedKey))
+      {
+         _metrics?.RecordValidationFailure();
+         var msg = _localizer.GetString(context.Language, "idempotency.invalid_key");
+         return ValueTask.FromResult(TResponse.FromError(PipelineError.Validation("idempotency.invalid_key", msg)));
+      }
+
+      var owner = ResolveOwnerPartition(context);
+      var scopedKey = string.Create(
+         CultureInfo.InvariantCulture,
+         $"{policy.ScopePrefix.Length}:{policy.ScopePrefix}|{owner.Length}:{owner}|{trimmedKey.Length}:{trimmedKey}");
       var ttl = TimeSpan.FromSeconds(policy.TtlSeconds);
       var status = _store.TryAcquire<TResponse>(scopedKey, ttl, out var cached);
 
@@ -136,5 +148,39 @@ public sealed class IdempotencyStage<TRequest, TResponse> : IPipelineStage<TRequ
       }
 
       _store.Complete(scopedKey, response, ttl);
+   }
+
+   private static string ResolveOwnerPartition(PipelineContext context)
+   {
+      if (context.IsAuthenticated)
+      {
+         return context.Principal.PartitionKey;
+      }
+
+      var remote = context.Transport.RemoteAddress;
+
+      return string.IsNullOrWhiteSpace(remote)
+         ? "anon"
+         : string.Concat("ip:", remote.Trim());
+   }
+
+   private static bool IsValidIdempotencyKey(ReadOnlySpan<char> key)
+   {
+      if (key.IsEmpty || key.Length > MaxKeyLength)
+      {
+         return false;
+      }
+
+      for (var i = 0; i < key.Length; i++)
+      {
+         var ch = key[i];
+
+         if (ch is < '\x21' or > '\x7E')
+         {
+            return false;
+         }
+      }
+
+      return true;
    }
 }

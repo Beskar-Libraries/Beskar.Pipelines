@@ -78,9 +78,11 @@ public sealed class RateLimitStage<TRequest, TResponse> : IPipelineStage<TReques
          return context.Principal.PartitionKey;
       }
 
-      return string.IsNullOrWhiteSpace(context.Transport.RemoteAddress)
-         ? "anonymous"
-         : context.Transport.RemoteAddress;
+      var remote = context.Transport.RemoteAddress;
+
+      return string.IsNullOrWhiteSpace(remote)
+         ? "anon"
+         : string.Concat("ip:", remote.Trim());
    }
 
    private static string FormatInt(int value)

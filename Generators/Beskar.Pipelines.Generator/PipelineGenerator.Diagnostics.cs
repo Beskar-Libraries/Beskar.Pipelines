@@ -38,11 +38,20 @@ public sealed partial class PipelineGenerator
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true);
 
+   private static readonly DiagnosticDescriptor UnsafeResponseCacheKeyRule = new(
+      id: "BP0005",
+      title: "Cached request type cannot produce a unique cache key",
+      messageFormat: "Request '{0}' uses [CacheResponse] with instance state but is not a record, does not implement ICacheKeyable, and does not override ToString(). Implement ICacheKeyable, convert it to a record, or override ToString() to avoid cross-request cache collisions.",
+      category: DiagnosticCategory,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true);
+
    private static readonly Dictionary<string, DiagnosticDescriptor> DiagnosticDescriptors = new(StringComparer.Ordinal)
    {
       [DuplicateHandlerRule.Id] = DuplicateHandlerRule,
       [InvalidStageDeclarationRule.Id] = InvalidStageDeclarationRule,
       [InvalidHandlerDeclarationRule.Id] = InvalidHandlerDeclarationRule,
-      [MissingResponseContractRule.Id] = MissingResponseContractRule
+      [MissingResponseContractRule.Id] = MissingResponseContractRule,
+      [UnsafeResponseCacheKeyRule.Id] = UnsafeResponseCacheKeyRule
    };
 }

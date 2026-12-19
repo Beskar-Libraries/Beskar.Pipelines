@@ -57,9 +57,22 @@ public sealed class PipelinePrincipal
       Scopes = scopes;
       ExpiresAtUtc = expiresAtUtc;
       TokenId = tokenId;
-      PartitionKey = string.IsNullOrEmpty(tenantId)
-         ? userId
-         : string.Concat(tenantId, ":", userId);
+      PartitionKey = BuildPartitionKey(isAuthenticated, tenantId, userId);
+   }
+
+   private static string BuildPartitionKey(bool isAuthenticated, string? tenantId, string userId)
+   {
+      if (!isAuthenticated)
+      {
+         return string.Empty;
+      }
+
+      if (string.IsNullOrEmpty(tenantId))
+      {
+         return string.Create(CultureInfo.InvariantCulture, $"u:{userId.Length}:{userId}");
+      }
+
+      return string.Create(CultureInfo.InvariantCulture, $"t:{tenantId.Length}:{tenantId}|u:{userId.Length}:{userId}");
    }
 
    /// <summary>Whether the caller was authenticated.</summary>
@@ -86,7 +99,7 @@ public sealed class PipelinePrincipal
    /// <summary>Unique token identifier (<c>jti</c>) used for immediate server-side revocation.</summary>
    public string TokenId { get; }
 
-   /// <summary>Pre-formatted multi-tenant partition key (<c>tenantId:userId</c> or <c>userId</c>) used by rate limiting, idempotency, and response caching with zero per-request allocation.</summary>
+   /// <summary>Pre-formatted, length-prefixed multi-tenant partition key (<c>t:len:tenantId|u:len:userId</c> or <c>u:len:userId</c>) used by rate limiting, idempotency, and response caching with zero per-request allocation.</summary>
    public string PartitionKey { get; }
 
    /// <summary>Returns <see langword="true"/> when the principal holds <paramref name="role"/>.</summary>

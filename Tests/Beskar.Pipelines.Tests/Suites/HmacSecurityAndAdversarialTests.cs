@@ -160,7 +160,7 @@ public sealed class HmacSecurityAndAdversarialTests
    {
       var p = new PipelinePrincipal("u1", "Din", null, ["Admin"], ["Orders:Write"], DateTimeOffset.UtcNow.AddHours(1));
 
-      await Assert.That(p.PartitionKey).IsEqualTo("u1");
+      await Assert.That(p.PartitionKey).IsEqualTo("u:2:u1");
       await Assert.That(p.HasRole("admin")).IsTrue();
       await Assert.That(p.HasRole("ADMIN")).IsTrue();
       await Assert.That(p.HasAnyRole(["guest", "admin"])).IsTrue();

@@ -258,4 +258,111 @@ public sealed class StageBehaviorMatricesTests
       var qNext = new QueryHandlerInvoker<TestCachedQuery, PipelineResult<string>>(new TestCachedHandler());
       await Assert.That((await cache.ExecuteAsync(new TestCachedQuery(5), ctx, qNext, CancellationToken.None)).IsSuccess).IsTrue();
    }
+
+   [Test]
+   public async Task IdempotencyStagePreventsCrossUserDelimiterInjectionAndRejectsInvalidKeys()
+   {
+      var clock = new ManualTimeProvider();
+      var store = new InMemoryIdempotencyStore(clock);
+      var stage = new IdempotencyStage<TestIdempotentCommand, PipelineResult<int>>(store, new DictionaryPipelineLocalizer());
+      var handler = new TestIdempotentHandler();
+      var next = new CommandHandlerInvoker<TestIdempotentCommand, PipelineResult<int>>(handler);
+      var policy = new IdempotencyPolicy("global::Sample.CreateOrder", 60, requireKey: true);
+
+      var victimTransport = new InMemoryTransportContext().WithMetadata("Idempotency-Key", "order-1");
+      var victimCtx = new PipelineContext();
+      victimCtx.Initialize(victimTransport, 0);
+      victimCtx.Principal = new PipelinePrincipal("bob", "Bob", "acme", [], [], clock.GetUtcNow().AddHours(1));
+      victimCtx.IdempotencyPolicy = policy;
+
+      var victimResult = await stage.ExecuteAsync(new TestIdempotentCommand(false), victimCtx, next, CancellationToken.None);
+
+      var attackerTransport = new InMemoryTransportContext().WithMetadata("Idempotency-Key", "bob:order-1");
+      var attackerCtx = new PipelineContext();
+      attackerCtx.Initialize(attackerTransport, 0);
+      attackerCtx.Principal = new PipelinePrincipal("acme", "Attacker", null, [], [], clock.GetUtcNow().AddHours(1));
+      attackerCtx.IdempotencyPolicy = policy;
+
+      var attackerResult = await stage.ExecuteAsync(new TestIdempotentCommand(false), attackerCtx, next, CancellationToken.None);
+
+      await Assert.That(victimResult.IsSuccess).IsTrue();
+      await Assert.That(attackerResult.IsSuccess).IsTrue();
+      await Assert.That(attackerResult.Value).IsNotEqualTo(victimResult.Value);
+      await Assert.That(attackerTransport.ResponseMetadata.ContainsKey("X-Idempotent-Replay")).IsFalse();
+
+      string[] invalidKeys =
+      [
+         new string('a', IdempotencyStage<TestIdempotentCommand, PipelineResult<int>>.MaxKeyLength + 1),
+         "bad\r\nkey",
+         "bad key",
+         "bad\u00e9key"
+      ];
+
+      for (var i = 0; i < invalidKeys.Length; i++)
+      {
+         var badTransport = new InMemoryTransportContext().WithMetadata("Idempotency-Key", invalidKeys[i]);
+         var badCtx = new PipelineContext();
+         badCtx.Initialize(badTransport, 0);
+         badCtx.IdempotencyPolicy = policy;
+
+         var badResult = await stage.ExecuteAsync(new TestIdempotentCommand(false), badCtx, next, CancellationToken.None);
+
+         await Assert.That(badResult.IsFailure).IsTrue();
+         await Assert.That(badResult.Error.Kind).IsEqualTo(PipelineErrorKind.Validation);
+         await Assert.That(badResult.Error.Code).IsEqualTo("idempotency.invalid_key");
+      }
+   }
+
+   [Test]
+   public async Task ResponseCacheStagePreventsAnonAndDelimiterPrincipalCollisions()
+   {
+      var clock = new ManualTimeProvider();
+      var cache = new InMemoryResponseCache(clock);
+      var stage = new ResponseCacheStage<TestCachedQuery, PipelineResult<string>>(cache);
+      var handler = new TestCachedHandler();
+      var next = new QueryHandlerInvoker<TestCachedQuery, PipelineResult<string>>(handler);
+      var policy = new ResponseCachePolicy("global::Sample.GetProfile", 60, varyByLanguage: true, varyByPrincipal: true);
+
+      var anonTransport = new InMemoryTransportContext();
+      var anonCtx = new PipelineContext();
+      anonCtx.Initialize(anonTransport, 0);
+      anonCtx.Language = "en";
+      anonCtx.ResponseCachePolicy = policy;
+
+      var rAnon = await stage.ExecuteAsync(new TestCachedQuery(42), anonCtx, next, CancellationToken.None);
+
+      var namedAnonTransport = new InMemoryTransportContext();
+      var namedAnonCtx = new PipelineContext();
+      namedAnonCtx.Initialize(namedAnonTransport, 0);
+      namedAnonCtx.Language = "en";
+      namedAnonCtx.Principal = new PipelinePrincipal("anon", "Anon User", null, [], [], clock.GetUtcNow().AddHours(1));
+      namedAnonCtx.ResponseCachePolicy = policy;
+
+      var rNamedAnon = await stage.ExecuteAsync(new TestCachedQuery(42), namedAnonCtx, next, CancellationToken.None);
+
+      var pipeTenantA = new InMemoryTransportContext();
+      var ctxA = new PipelineContext();
+      ctxA.Initialize(pipeTenantA, 0);
+      ctxA.Language = "en";
+      ctxA.Principal = new PipelinePrincipal("b:c", "A", "a", [], [], clock.GetUtcNow().AddHours(1));
+      ctxA.ResponseCachePolicy = policy;
+
+      var rA = await stage.ExecuteAsync(new TestCachedQuery(42), ctxA, next, CancellationToken.None);
+
+      var pipeTenantB = new InMemoryTransportContext();
+      var ctxB = new PipelineContext();
+      ctxB.Initialize(pipeTenantB, 0);
+      ctxB.Language = "en";
+      ctxB.Principal = new PipelinePrincipal("c", "B", "a:b", [], [], clock.GetUtcNow().AddHours(1));
+      ctxB.ResponseCachePolicy = policy;
+
+      var rB = await stage.ExecuteAsync(new TestCachedQuery(42), ctxB, next, CancellationToken.None);
+
+      await Assert.That(anonTransport.ResponseMetadata["X-Cache"]).IsEqualTo("MISS");
+      await Assert.That(namedAnonTransport.ResponseMetadata["X-Cache"]).IsEqualTo("MISS");
+      await Assert.That(pipeTenantA.ResponseMetadata["X-Cache"]).IsEqualTo("MISS");
+      await Assert.That(pipeTenantB.ResponseMetadata["X-Cache"]).IsEqualTo("MISS");
+      await Assert.That(rNamedAnon.Value).IsNotEqualTo(rAnon.Value);
+      await Assert.That(rB.Value).IsNotEqualTo(rA.Value);
+   }
 }

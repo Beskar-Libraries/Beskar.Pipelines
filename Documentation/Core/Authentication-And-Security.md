@@ -33,7 +33,7 @@ public sealed record CreateOrderCommand(string Sku, int Quantity)
 ```
 
 * `[AllowAnonymous]` omits `AuthorizationStage` at compile time (`HonorAllowAnonymous = true`).
-* `PipelinePrincipal.PartitionKey` pre-computes `"{TenantId}:{UserId}"` (or `UserId` when single-tenant) so rate limits, idempotency keys, and response caches isolate tenants with zero per-request string allocations.
+* `PipelinePrincipal.PartitionKey` pre-computes a length-prefixed canonical key (`"t:{len}:{TenantId}|u:{len}:{UserId}"`, or `"u:{len}:{UserId}"` when single-tenant) so rate limits, idempotency keys, and response caches isolate tenants and principals without delimiter collisions or per-request string allocations.
 
 ## Immediate Token Revocation
 

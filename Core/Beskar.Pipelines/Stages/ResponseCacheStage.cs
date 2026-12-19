@@ -1,3 +1,4 @@
+using System.Globalization;
 using Beskar.Pipelines.Contracts.Attributes;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
@@ -97,6 +98,11 @@ public sealed class ResponseCacheStage<TRequest, TResponse> : IPipelineStage<TRe
          ? (context.IsAuthenticated ? context.Principal.PartitionKey : "anon")
          : "*";
 
-      return string.Concat(policy.ScopePrefix, "|", langPart, "|", userPart, "|", reqKey);
+      var langFlag = policy.VaryByLanguage ? '1' : '0';
+      var userFlag = policy.VaryByPrincipal ? '1' : '0';
+
+      return string.Create(
+         CultureInfo.InvariantCulture,
+         $"{policy.ScopePrefix.Length}:{policy.ScopePrefix}|{langFlag}:{langPart.Length}:{langPart}|{userFlag}:{userPart.Length}:{userPart}|{reqKey.Length}:{reqKey}");
    }
 }

@@ -15,6 +15,7 @@ public sealed partial class PipelineGenerator
    private const string PipelineStageInterfaceMetadata = "Beskar.Pipelines.Contracts.Interfaces.IPipelineStage`2";
    private const string FailureFactoryInterfaceMetadata = "Beskar.Pipelines.Contracts.Interfaces.IPipelineFailureFactory`1";
    private const string ResultInspectableInterfaceMetadata = "Beskar.Pipelines.Contracts.Interfaces.IPipelineResultInspectable";
+   private const string CacheKeyableInterfaceMetadata = "Beskar.Pipelines.Contracts.Interfaces.ICacheKeyable";
 
    private const string AuthorizeAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.AuthorizeAttribute";
    private const string AllowAnonymousAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.AllowAnonymousAttribute";

@@ -4,4 +4,5 @@ internal readonly record struct ResponseCacheMetadataSpec(
    bool IsRequired,
    int TtlSeconds,
    bool VaryByLanguage,
-   bool VaryByPrincipal);
+   bool VaryByPrincipal,
+   bool HasUnsafeCacheKey = false);
