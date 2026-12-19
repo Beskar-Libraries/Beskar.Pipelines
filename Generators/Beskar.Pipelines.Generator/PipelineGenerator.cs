@@ -30,7 +30,8 @@ public sealed partial class PipelineGenerator : IIncrementalGenerator
 
       var assemblyModel = discovered
          .Combine(compilationInfo)
-         .Select(static (pair, ct) => BuildAssemblySpec(pair.Left, pair.Right, ct));
+         .Select(static (pair, ct) => BuildAssemblySpec(pair.Left, pair.Right, ct))
+         .WithTrackingName("AssemblyModel");
 
       context.RegisterSourceOutput(assemblyModel, static (spc, maybeSpec) => Render(spc, maybeSpec));
    }

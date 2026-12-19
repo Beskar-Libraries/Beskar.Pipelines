@@ -26,7 +26,7 @@ app.MapGeneratedPipelineEndpoints(AppJsonContext.Default);
 
 ## On-Demand Parameter Binding
 
-Parameters are only read from `HttpContext` when annotated — supporting `string`, `bool`, `int`, `long`, `double`, `decimal`, `Guid`, `DateTimeOffset`, `DateOnly`, `TimeSpan`, nullable variants, and defined enums using `CultureInfo.InvariantCulture`:
+Parameters are only read from `HttpContext` when annotated — supporting `string`, `bool`, `int`, `long`, `double`, `decimal`, `Guid`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, nullable variants, and defined enums using `CultureInfo.InvariantCulture`:
 
 * `[FromRouteParam("name")]` — route parameter
 * `[FromQueryParam("name")]` — query string value

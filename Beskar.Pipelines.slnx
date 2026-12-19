@@ -35,4 +35,12 @@
    <Folder Name="/Benchmarks/">
       <Project Path="Benchmarks/Beskar.Pipelines.Benchmarks/Beskar.Pipelines.Benchmarks.csproj" />
    </Folder>
+   <Folder Name="/Tests/">
+      <Project Path="Tests/Beskar.Pipelines.Tests/Beskar.Pipelines.Tests.csproj" />
+      <Project Path="Tests/Beskar.Pipelines.Generator.Tests/Beskar.Pipelines.Generator.Tests.csproj" />
+      <Project Path="Tests/Beskar.Pipelines.AspNetCore.Tests/Beskar.Pipelines.AspNetCore.Tests.csproj" />
+      <Project Path="Tests/Beskar.Pipelines.Mqtt.Tests/Beskar.Pipelines.Mqtt.Tests.csproj" />
+      <Project Path="Tests/Beskar.Pipelines.Audit.Tests/Beskar.Pipelines.Audit.Tests.csproj" />
+      <Project Path="Tests/Beskar.Pipelines.FeatureFlags.Tests/Beskar.Pipelines.FeatureFlags.Tests.csproj" />
+   </Folder>
 </Solution>

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <OutputType>Exe</OutputType>
+      <IsTestProject>true</IsTestProject>
+      <IsPackable>false</IsPackable>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.Pipelines.Contracts\Beskar.Pipelines.Contracts.csproj" />
+      <ProjectReference Include="..\..\Core\Beskar.Pipelines\Beskar.Pipelines.csproj" />
+      <ProjectReference Include="..\..\Adapters\Beskar.Pipelines.AspNetCore\Beskar.Pipelines.AspNetCore.csproj" />
+      <ProjectReference Include="..\..\Generators\Beskar.Pipelines.Generator\Beskar.Pipelines.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="TUnit" />
+   </ItemGroup>
+
+</Project>

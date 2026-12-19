@@ -25,6 +25,7 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
    private readonly TimeProvider _timeProvider;
    private readonly ITokenRevocationStore? _revocationStore;
    private readonly VerifiedTokenCache? _tokenCache;
+   private int _disposed;
 
    /// <summary>Initializes a new <see cref="HmacSessionAuthenticator"/> with primary and optional rotated verification keys.</summary>
    public HmacSessionAuthenticator(
@@ -60,6 +61,7 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
    /// <inheritdoc />
    public string IssueToken(PipelinePrincipal principal)
    {
+      ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
       ArgumentNullException.ThrowIfNull(principal);
 
       var expiresUnix = principal.ExpiresAtUtc.ToUnixTimeSeconds();
@@ -108,6 +110,12 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
    public bool TryAuthenticate(ReadOnlySpan<char> token, [NotNullWhen(true)] out PipelinePrincipal? principal)
    {
       principal = null;
+
+      if (Volatile.Read(ref _disposed) != 0)
+      {
+         return false;
+      }
+
       token = token.Trim();
 
       if (token.IsEmpty)
@@ -236,9 +244,16 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       return true;
    }
 
-   /// <summary>Zeroes retained signing key buffers on disposal.</summary>
+   /// <summary>Zeroes retained signing key buffers and clears cached tokens on disposal.</summary>
    public void Dispose()
    {
+      if (Interlocked.Exchange(ref _disposed, 1) != 0)
+      {
+         return;
+      }
+
+      _tokenCache?.Clear();
+
       for (var i = 0; i < _verificationKeys.Length; i++)
       {
          CryptographicOperations.ZeroMemory(_verificationKeys[i]);

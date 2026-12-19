@@ -141,8 +141,7 @@ public sealed partial class PipelineGenerator
                      eventHandlers.Add(new EventHandlerSpec(
                         eventType.ToDisplayString(GlobalTypeFormat),
                         handlerGlobal,
-                        eventTopic,
-                        location));
+                        eventTopic));
                   }
                }
             }
@@ -324,7 +323,7 @@ public sealed partial class PipelineGenerator
 
          if (!stageMismatch)
          {
-            validHandlers.Add(h);
+            validHandlers.Add(h with { Location = null });
          }
       }
 
@@ -354,7 +353,7 @@ public sealed partial class PipelineGenerator
          }
 
          seenStreams[sh.QueryTypeGlobalName] = sh;
-         validStreamHandlers.Add(sh);
+         validStreamHandlers.Add(sh with { Location = null });
       }
 
       validStreamHandlers.Sort(static (a, b) => string.CompareOrdinal(a.QueryTypeGlobalName, b.QueryTypeGlobalName));

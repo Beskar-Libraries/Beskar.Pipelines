@@ -65,6 +65,17 @@ internal sealed class VerifiedTokenCache
       }
    }
 
+   public void Clear()
+   {
+      for (var i = 0; i < ShardCount; i++)
+      {
+         lock (_locks[i])
+         {
+            _shards[i].Clear();
+         }
+      }
+   }
+
    private static void PruneOrClear(Dictionary<string, PipelinePrincipal> shard, DateTimeOffset nowUtc, int maxPerShard)
    {
       List<string>? expired = null;
