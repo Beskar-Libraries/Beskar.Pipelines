@@ -16,4 +16,8 @@ public interface ICookieTransport
 
    /// <summary>Instructs the client to delete the cookie identified by <paramref name="name"/>.</summary>
    public void DeleteCookie(string name, string path = "/", string? domain = null);
+
+   /// <summary>Instructs the client to delete the cookie identified by <paramref name="name"/> while preserving security attributes from <paramref name="spec"/>.</summary>
+   public void DeleteCookie(string name, in CookieSpec spec)
+      => DeleteCookie(name, string.IsNullOrEmpty(spec.Path) ? "/" : spec.Path, spec.Domain);
 }

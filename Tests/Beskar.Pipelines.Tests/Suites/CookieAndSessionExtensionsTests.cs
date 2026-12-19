@@ -1,6 +1,8 @@
 using Beskar.Pipelines.Auth;
 using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Models;
+using Beskar.Pipelines.Dispatch;
+using Beskar.Pipelines.Localization;
 using Beskar.Pipelines.Tests.Fixtures;
 using Beskar.Pipelines.Transports;
 
@@ -52,6 +54,12 @@ public sealed class CookieAndSessionExtensionsTests
          HttpOnly: httpOnly,
          Secure: secure,
          SameSite: sameSite);
+
+      if (!secure && sameSite == CookieSameSite.None)
+      {
+         await Assert.That(() => RawHttpCookieFormatter.FormatSetCookie("sid", "tok123", in spec)).Throws<ArgumentException>();
+         return;
+      }
 
       var formatted = RawHttpCookieFormatter.FormatSetCookie("sid", "tok123", in spec);
 
@@ -195,5 +203,136 @@ public sealed class CookieAndSessionExtensionsTests
       await Assert.That(() => ctx.WriteSessionToken("tok", null!)).Throws<ArgumentNullException>();
       await Assert.That(() => ((PipelineContext)null!).ClearSessionToken(options)).Throws<ArgumentNullException>();
       await Assert.That(() => ctx.ClearSessionToken(null!)).Throws<ArgumentNullException>();
+   }
+
+   [Test]
+   public async Task CookieFormatterEnforcesHostAndSecurePrefixInvariantsOnSetAndDelete()
+   {
+      await Assert.That(() => RawHttpCookieFormatter.FormatSetCookie("__Secure-sid", "tok", new CookieSpec(Secure: false)))
+         .Throws<ArgumentException>();
+      await Assert.That(() => RawHttpCookieFormatter.FormatSetCookie("__Host-sid", "tok", new CookieSpec(Secure: false, Path: "/")))
+         .Throws<ArgumentException>();
+      await Assert.That(() => RawHttpCookieFormatter.FormatSetCookie("__Host-sid", "tok", new CookieSpec(Secure: true, Path: "/app")))
+         .Throws<ArgumentException>();
+      await Assert.That(() => RawHttpCookieFormatter.FormatSetCookie("__Host-sid", "tok", new CookieSpec(Secure: true, Path: "/", Domain: "example.com")))
+         .Throws<ArgumentException>();
+
+      var validHost = RawHttpCookieFormatter.FormatSetCookie("__Host-sid", "tok", CookieSpec.SecureSession(TimeSpan.FromMinutes(10), secure: true));
+      await Assert.That(validHost.Contains("; Secure; HttpOnly; SameSite=Lax", StringComparison.Ordinal)).IsTrue();
+
+      var deletedHost = RawHttpCookieFormatter.FormatDeleteCookie("__Host-sid");
+      await Assert.That(deletedHost.Contains("; Secure", StringComparison.Ordinal)).IsTrue();
+
+      var deletedWithSpec = RawHttpCookieFormatter.FormatDeleteCookie("sid", CookieSpec.SecureSession(TimeSpan.Zero, secure: true));
+      await Assert.That(deletedWithSpec.Contains("; Secure; HttpOnly; SameSite=Lax", StringComparison.Ordinal)).IsTrue();
+   }
+
+   [Test]
+   public async Task CookieAuthenticatedUnsafeMethodsEnforceCsrfOriginAndFetchSiteProtection()
+   {
+      var clock = new ManualTimeProvider();
+      var options = new HmacAuthOptions
+      {
+         SecretKey = "csrf-test-signing-secret-32byte!",
+         AllowedCookieOrigins = ["https://spa.trusted.example"]
+      };
+
+      using var authenticator = new HmacSessionAuthenticator(options, clock);
+      var localizer = new DictionaryPipelineLocalizer();
+      var token = authenticator.IssueToken(new PipelinePrincipal("u-csrf", "User", "t1", ["admin"], [], clock.GetUtcNow().AddHours(1)));
+
+      var crossSite = new RawHttpTransportContext()
+         .WithRequestOrigin("POST", "https", "api.example.com")
+         .WithHeader("Cookie", $"beskar_sid={token}")
+         .WithHeader("Sec-Fetch-Site", "cross-site")
+         .WithHeader("Origin", "https://evil.example");
+      var crossCtx = new PipelineContext();
+      crossCtx.Initialize(crossSite, 0);
+
+      var crossOk = PipelineContextHelper.TryAuthorizeCore(crossCtx, authenticator, options, localizer, null, AuthorizationRequirement.AuthenticatedOnly, out var crossErr);
+      await Assert.That(crossOk).IsFalse();
+      await Assert.That(crossErr.Kind).IsEqualTo(PipelineErrorKind.Forbidden);
+      await Assert.That(crossErr.Code).IsEqualTo("auth.csrf_rejected");
+
+      var sameSiteSubdomain = new RawHttpTransportContext()
+         .WithRequestOrigin("POST", "https", "api.example.com")
+         .WithHeader("Cookie", $"beskar_sid={token}")
+         .WithHeader("Sec-Fetch-Site", "same-site")
+         .WithHeader("Origin", "https://sub.example.com");
+      var subCtx = new PipelineContext();
+      subCtx.Initialize(sameSiteSubdomain, 0);
+
+      var subOk = PipelineContextHelper.TryAuthorizeCore(subCtx, authenticator, options, localizer, null, AuthorizationRequirement.AuthenticatedOnly, out var subErr);
+      await Assert.That(subOk).IsFalse();
+      await Assert.That(subErr.Code).IsEqualTo("auth.csrf_rejected");
+
+      var nullOrigin = new RawHttpTransportContext()
+         .WithRequestOrigin("DELETE", "https", "api.example.com")
+         .WithHeader("Cookie", $"beskar_sid={token}")
+         .WithHeader("Origin", "null");
+      var nullOriginCtx = new PipelineContext();
+      nullOriginCtx.Initialize(nullOrigin, 0);
+
+      var nullOriginOk = PipelineContextHelper.TryAuthorizeCore(nullOriginCtx, authenticator, options, localizer, null, AuthorizationRequirement.AuthenticatedOnly, out _);
+      await Assert.That(nullOriginOk).IsFalse();
+
+      var sameOrigin = new RawHttpTransportContext()
+         .WithRequestOrigin("POST", "https", "api.example.com")
+         .WithHeader("Cookie", $"beskar_sid={token}")
+         .WithHeader("Sec-Fetch-Site", "same-origin")
+         .WithHeader("Origin", "https://api.example.com");
+      var sameCtx = new PipelineContext();
+      sameCtx.Initialize(sameOrigin, 0);
+
+      var sameOk = PipelineContextHelper.TryAuthorizeCore(sameCtx, authenticator, options, localizer, null, AuthorizationRequirement.AuthenticatedOnly, out _);
+      await Assert.That(sameOk).IsTrue();
+
+      var allowedCross = new RawHttpTransportContext()
+         .WithRequestOrigin("POST", "https", "api.example.com")
+         .WithHeader("Cookie", $"beskar_sid={token}")
+         .WithHeader("Sec-Fetch-Site", "cross-site")
+         .WithHeader("Origin", "https://spa.trusted.example");
+      var allowedCrossCtx = new PipelineContext();
+      allowedCrossCtx.Initialize(allowedCross, 0);
+
+      var allowedCrossOk = PipelineContextHelper.TryAuthorizeCore(allowedCrossCtx, authenticator, options, localizer, null, AuthorizationRequirement.AuthenticatedOnly, out _);
+      await Assert.That(allowedCrossOk).IsTrue();
+
+      var bearerCross = new RawHttpTransportContext()
+         .WithRequestOrigin("POST", "https", "api.example.com")
+         .WithHeader("Authorization", $"Bearer {token}")
+         .WithHeader("Sec-Fetch-Site", "cross-site")
+         .WithHeader("Origin", "https://evil.example");
+      var bearerCtx = new PipelineContext();
+      bearerCtx.Initialize(bearerCross, 0);
+
+      var bearerOk = PipelineContextHelper.TryAuthorizeCore(bearerCtx, authenticator, options, localizer, null, AuthorizationRequirement.AuthenticatedOnly, out _);
+      await Assert.That(bearerOk).IsTrue();
+
+      var safeGet = new RawHttpTransportContext()
+         .WithRequestOrigin("GET", "https", "api.example.com")
+         .WithHeader("Cookie", $"beskar_sid={token}")
+         .WithHeader("Sec-Fetch-Site", "cross-site");
+      var getCtx = new PipelineContext();
+      getCtx.Initialize(safeGet, 0);
+
+      var getOk = PipelineContextHelper.TryAuthorizeCore(getCtx, authenticator, options, localizer, null, AuthorizationRequirement.AuthenticatedOnly, out _);
+      await Assert.That(getOk).IsTrue();
+
+      var strictOptions = new HmacAuthOptions
+      {
+         SecretKey = options.SecretKey,
+         RequireBrowserOriginHeadersForCookieWrites = true
+      };
+
+      var noHeaders = new RawHttpTransportContext()
+         .WithRequestOrigin("POST", "https", "api.example.com")
+         .WithHeader("Cookie", $"beskar_sid={token}");
+      var strictCtx = new PipelineContext();
+      strictCtx.Initialize(noHeaders, 0);
+
+      var strictOk = PipelineContextHelper.TryAuthorizeCore(strictCtx, authenticator, strictOptions, localizer, null, AuthorizationRequirement.AuthenticatedOnly, out var strictErr);
+      await Assert.That(strictOk).IsFalse();
+      await Assert.That(strictErr.Code).IsEqualTo("auth.csrf_rejected");
    }
 }

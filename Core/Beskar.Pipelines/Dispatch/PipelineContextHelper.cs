@@ -109,7 +109,7 @@ public static class PipelineContextHelper
       }
       else
       {
-         if (!TryExtractToken(context.Transport, options, out var token))
+         if (!TryExtractToken(context.Transport, options, out var token, out var fromCookie))
          {
             metrics?.RecordAuthFailure();
             var msg = localizer.GetString(context.Language, "auth.unauthorized");
@@ -122,6 +122,18 @@ public static class PipelineContextHelper
             metrics?.RecordAuthFailure();
             var msg = localizer.GetString(context.Language, "auth.invalid_token");
             error = PipelineError.Unauthorized("auth.invalid_token", msg);
+            return false;
+         }
+
+         if (fromCookie
+            && options.EnforceCookieCsrfProtection
+            && context.Transport.TryGetFeature<IHttpRequestMetadata>(out var httpMeta)
+            && IsUnsafeHttpMethod(httpMeta.HttpMethod)
+            && !IsAllowedCookieWriteOrigin(context.Transport, httpMeta, options))
+         {
+            metrics?.RecordAuthFailure();
+            var msg = localizer.GetString(context.Language, "auth.csrf_rejected");
+            error = PipelineError.Forbidden("auth.csrf_rejected", msg);
             return false;
          }
 
@@ -147,7 +159,8 @@ public static class PipelineContextHelper
    private static bool TryExtractToken(
       ITransportContext transport,
       HmacAuthOptions options,
-      out ReadOnlySpan<char> token)
+      out ReadOnlySpan<char> token,
+      out bool fromCookie)
    {
       if (!string.IsNullOrEmpty(options.AuthorizationHeaderName)
          && transport.TryGetMetadata(options.AuthorizationHeaderName, out var authHeader)
@@ -162,6 +175,7 @@ public static class PipelineContextHelper
             if (!candidate.IsEmpty)
             {
                token = candidate;
+               fromCookie = false;
                return true;
             }
          }
@@ -173,6 +187,7 @@ public static class PipelineContextHelper
          && !string.IsNullOrWhiteSpace(cookieToken))
       {
          token = cookieToken.AsSpan().Trim();
+         fromCookie = true;
          return true;
       }
 
@@ -181,10 +196,116 @@ public static class PipelineContextHelper
          && !string.IsNullOrWhiteSpace(fallbackToken))
       {
          token = fallbackToken.AsSpan().Trim();
+         fromCookie = false;
          return true;
       }
 
       token = default;
+      fromCookie = false;
+      return false;
+   }
+
+   private static bool IsUnsafeHttpMethod(string? method)
+   {
+      if (string.IsNullOrWhiteSpace(method))
+      {
+         return false;
+      }
+
+      return !string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+         && !string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase)
+         && !string.Equals(method, "OPTIONS", StringComparison.OrdinalIgnoreCase)
+         && !string.Equals(method, "TRACE", StringComparison.OrdinalIgnoreCase);
+   }
+
+   private static bool IsAllowedCookieWriteOrigin(
+      ITransportContext transport,
+      IHttpRequestMetadata httpMeta,
+      HmacAuthOptions options)
+   {
+      var hasFetchSite = transport.TryGetMetadata("Sec-Fetch-Site", out var rawFetchSite)
+         && !string.IsNullOrWhiteSpace(rawFetchSite);
+
+      var hasOrigin = transport.TryGetMetadata("Origin", out var rawOrigin)
+         && !string.IsNullOrWhiteSpace(rawOrigin);
+
+      if (hasOrigin)
+      {
+         var origin = rawOrigin!.AsSpan().Trim();
+
+         if (origin.Equals("null", StringComparison.OrdinalIgnoreCase))
+         {
+            return false;
+         }
+
+         if (!IsMatchingOwnOrigin(origin, httpMeta) && !IsExplicitlyAllowedOrigin(origin, options.AllowedCookieOrigins))
+         {
+            return false;
+         }
+      }
+
+      if (hasFetchSite)
+      {
+         var fetchSite = rawFetchSite!.AsSpan().Trim();
+
+         if (fetchSite.Equals("same-origin", StringComparison.OrdinalIgnoreCase)
+            || fetchSite.Equals("none", StringComparison.OrdinalIgnoreCase))
+         {
+            return true;
+         }
+
+         return hasOrigin && IsExplicitlyAllowedOrigin(rawOrigin!.AsSpan().Trim(), options.AllowedCookieOrigins);
+      }
+
+      if (hasOrigin)
+      {
+         return true;
+      }
+
+      return !options.RequireBrowserOriginHeadersForCookieWrites;
+   }
+
+   private static bool IsMatchingOwnOrigin(ReadOnlySpan<char> origin, IHttpRequestMetadata httpMeta)
+   {
+      if (string.IsNullOrWhiteSpace(httpMeta.Scheme) || string.IsNullOrWhiteSpace(httpMeta.Host))
+      {
+         return false;
+      }
+
+      var scheme = httpMeta.Scheme.AsSpan();
+      var host = httpMeta.Host.AsSpan();
+      var expectedLength = scheme.Length + 3 + host.Length;
+
+      if (origin.Length != expectedLength)
+      {
+         return false;
+      }
+
+      return origin[..scheme.Length].Equals(scheme, StringComparison.OrdinalIgnoreCase)
+         && origin.Slice(scheme.Length, 3).Equals("://", StringComparison.Ordinal)
+         && origin[(scheme.Length + 3)..].Equals(host, StringComparison.OrdinalIgnoreCase);
+   }
+
+   private static bool IsExplicitlyAllowedOrigin(ReadOnlySpan<char> origin, string[]? allowedOrigins)
+   {
+      if (allowedOrigins is null || allowedOrigins.Length == 0)
+      {
+         return false;
+      }
+
+      var normalizedOrigin = origin.TrimEnd('/');
+
+      for (var i = 0; i < allowedOrigins.Length; i++)
+      {
+         var allowed = allowedOrigins[i];
+
+         if (!string.IsNullOrWhiteSpace(allowed)
+            && normalizedOrigin.Equals(allowed.AsSpan().Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+         {
+            return true;
+         }
+      }
+
       return false;
    }
 

@@ -3,6 +3,7 @@ using System.IO.Pipelines;
 using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
+using Beskar.Pipelines.Transports;
 using Microsoft.AspNetCore.Http;
 
 namespace Beskar.Pipelines.AspNetCore.Transport;
@@ -12,7 +13,7 @@ namespace Beskar.Pipelines.AspNetCore.Transport;
 /// and <see cref="IOutputPipeTransport"/> adapter over raw ASP.NET Core <see cref="HttpContext"/>.
 /// Requires zero ASP.NET Core authentication, localization, or rate-limiting middleware.
 /// </summary>
-public sealed class AspNetTransportContext : ITransportContext, ICookieTransport, IInputPipeTransport, IOutputPipeTransport, IFormTransport
+public sealed class AspNetTransportContext : ITransportContext, ICookieTransport, IInputPipeTransport, IOutputPipeTransport, IFormTransport, IHttpRequestMetadata
 {
    private HttpContext? _http;
    private IFormCollection? _form;
@@ -48,6 +49,15 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
 
    /// <inheritdoc />
    public string? RemoteAddress => Http.Connection.RemoteIpAddress?.ToString();
+
+   /// <inheritdoc />
+   public string HttpMethod => Http.Request.Method;
+
+   /// <inheritdoc />
+   public string? Scheme => Http.Request.Scheme;
+
+   /// <inheritdoc />
+   public string? Host => Http.Request.Host.HasValue ? Http.Request.Host.Value : null;
 
    /// <inheritdoc />
    public PipeReader InputPipe => Http.Request.BodyReader;
@@ -209,6 +219,9 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    /// <inheritdoc />
    public void SetCookie(string name, string value, in CookieSpec spec = default)
    {
+      var effectivePath = string.IsNullOrEmpty(spec.Path) ? "/" : spec.Path;
+      RawHttpCookieFormatter.ValidateCookieSecurityConstraints(name, effectivePath, spec.Domain, spec.Secure, spec.SameSite, nameof(spec));
+
       var response = Http.Response;
 
       if (response.HasStarted)
@@ -218,7 +231,7 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
 
       var options = new CookieOptions
       {
-         Path = string.IsNullOrEmpty(spec.Path) ? "/" : spec.Path,
+         Path = effectivePath,
          Domain = spec.Domain,
          HttpOnly = spec.HttpOnly,
          Secure = spec.Secure,
@@ -239,10 +252,42 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
          return;
       }
 
+      var effectivePath = string.IsNullOrEmpty(path) ? "/" : path;
+      var requiresSecure = name.StartsWith("__Host-", StringComparison.Ordinal)
+         || name.StartsWith("__Secure-", StringComparison.Ordinal);
+
       var options = new CookieOptions
       {
-         Path = string.IsNullOrEmpty(path) ? "/" : path,
-         Domain = domain
+         Path = effectivePath,
+         Domain = domain,
+         Secure = requiresSecure
+      };
+
+      response.Cookies.Delete(name, options);
+   }
+
+   /// <inheritdoc />
+   public void DeleteCookie(string name, in CookieSpec spec)
+   {
+      var response = Http.Response;
+
+      if (response.HasStarted)
+      {
+         return;
+      }
+
+      var effectivePath = string.IsNullOrEmpty(spec.Path) ? "/" : spec.Path;
+      var requiresSecure = spec.Secure
+         || name.StartsWith("__Host-", StringComparison.Ordinal)
+         || name.StartsWith("__Secure-", StringComparison.Ordinal);
+
+      var options = new CookieOptions
+      {
+         Path = effectivePath,
+         Domain = spec.Domain,
+         HttpOnly = spec.HttpOnly,
+         Secure = requiresSecure,
+         SameSite = MapSameSite(spec.SameSite)
       };
 
       response.Cookies.Delete(name, options);

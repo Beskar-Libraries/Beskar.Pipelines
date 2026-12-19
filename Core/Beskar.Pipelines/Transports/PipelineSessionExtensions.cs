@@ -29,7 +29,10 @@ public static class PipelineSessionExtensions
       }
 
       /// <summary>Clears the active session token cookie or metadata and optionally revokes the current token server-side.</summary>
-      public void ClearSessionToken(HmacAuthOptions options, ITokenRevocationStore? revocationStore = null)
+      public void ClearSessionToken(
+         HmacAuthOptions options,
+         ITokenRevocationStore? revocationStore = null,
+         bool secureCookie = true)
       {
          ArgumentNullException.ThrowIfNull(context);
          ArgumentNullException.ThrowIfNull(options);
@@ -43,7 +46,7 @@ public static class PipelineSessionExtensions
 
          if (context.Transport.TryGetFeature<ICookieTransport>(out var cookies))
          {
-            cookies.DeleteCookie(options.CookieName);
+            cookies.DeleteCookie(options.CookieName, CookieSpec.SecureSession(TimeSpan.Zero, secure: secureCookie));
          }
          else
          {

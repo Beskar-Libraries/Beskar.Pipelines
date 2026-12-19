@@ -206,10 +206,15 @@ public sealed class AspNetBindingAndMappingMatrixTests
       var http = new DefaultHttpContext();
       var transport = http.ToPipelineTransport();
 
-      transport.SetCookie(
-         "sid",
-         "val",
-         new CookieSpec(TimeSpan.FromMinutes(15), "/p", "example.com", httpOnly, secure, sameSite));
+      var spec = new CookieSpec(TimeSpan.FromMinutes(15), "/p", "example.com", httpOnly, secure, sameSite);
+
+      if (!secure && sameSite == CookieSameSite.None)
+      {
+         await Assert.That(() => transport.SetCookie("sid", "val", in spec)).Throws<ArgumentException>();
+         return;
+      }
+
+      transport.SetCookie("sid", "val", in spec);
 
       var header = http.Response.Headers.SetCookie.ToString();
 
@@ -270,6 +275,7 @@ public sealed class AspNetBindingAndMappingMatrixTests
       string expectedErrorCode)
    {
       var http = new DefaultHttpContext();
+      http.Request.ContentType = "application/json";
       http.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(json));
 
       var result = await PipelineHttpBindingHelper.TryReadJsonBodyAsync(
@@ -283,6 +289,25 @@ public sealed class AspNetBindingAndMappingMatrixTests
       {
          await Assert.That(result.Error.Code).IsEqualTo(expectedErrorCode);
       }
+   }
+
+   [Test]
+   [Arguments(null)]
+   [Arguments("text/plain")]
+   [Arguments("application/x-www-form-urlencoded")]
+   public async Task TryReadJsonBodyAsyncRejectsNonJsonContentTypes(string? contentType)
+   {
+      var http = new DefaultHttpContext();
+      http.Request.ContentType = contentType;
+      http.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes("{\"sku\":\"A\",\"amount\":5}"));
+
+      var result = await PipelineHttpBindingHelper.TryReadJsonBodyAsync(
+         http,
+         AspNetJsonContext.Default.MixedPostOrderCommand,
+         CancellationToken.None);
+
+      await Assert.That(result.Success).IsFalse();
+      await Assert.That(result.Error.Code).IsEqualTo("http.json_required");
    }
 
    [Test]

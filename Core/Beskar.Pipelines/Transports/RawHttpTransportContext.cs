@@ -8,7 +8,7 @@ namespace Beskar.Pipelines.Transports;
 /// <summary>
 /// Poolable raw HTTP transport adapter with zero ASP.NET Core dependencies, RFC 6265 cookies, and optional zero-copy <see cref="PipeReader"/>/<see cref="PipeWriter"/> bodies.
 /// </summary>
-public sealed class RawHttpTransportContext : ITransportContext, ICookieTransport, IInputPipeTransport, IOutputPipeTransport
+public sealed class RawHttpTransportContext : ITransportContext, ICookieTransport, IInputPipeTransport, IOutputPipeTransport, IHttpRequestMetadata
 {
    private readonly Dictionary<string, string> _requestHeaders = new(StringComparer.OrdinalIgnoreCase);
    private readonly Dictionary<string, string> _responseHeaders = new(StringComparer.OrdinalIgnoreCase);
@@ -16,6 +16,7 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
 
    private PipeReader? _inputPipe;
    private PipeWriter? _outputPipe;
+   private string _httpMethod = string.Empty;
 
    /// <summary>Initializes a new <see cref="RawHttpTransportContext"/>.</summary>
    public RawHttpTransportContext(string? remoteAddress = null, string correlationId = "")
@@ -32,6 +33,19 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
 
    /// <inheritdoc />
    public string? RemoteAddress { get; set; }
+
+   /// <inheritdoc />
+   public string HttpMethod
+   {
+      get => _httpMethod;
+      set => _httpMethod = value ?? string.Empty;
+   }
+
+   /// <inheritdoc />
+   public string? Scheme { get; set; }
+
+   /// <inheritdoc />
+   public string? Host { get; set; }
 
    /// <inheritdoc />
    public PipeReader InputPipe => _inputPipe
@@ -83,6 +97,15 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
       _responseHeaders["Content-Type"] = contentType;
    }
 
+   /// <summary>Configures HTTP method and target origin metadata for cookie CSRF validation.</summary>
+   public RawHttpTransportContext WithRequestOrigin(string httpMethod, string? scheme = null, string? host = null)
+   {
+      _httpMethod = httpMethod ?? string.Empty;
+      Scheme = scheme;
+      Host = host;
+      return this;
+   }
+
    /// <summary>Adds or replaces an incoming HTTP request header before dispatch.</summary>
    public RawHttpTransportContext WithHeader(string name, string value)
    {
@@ -115,6 +138,9 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
 
       _inputPipe = null;
       _outputPipe = null;
+      _httpMethod = string.Empty;
+      Scheme = null;
+      Host = null;
       ContentLength = null;
       ContentType = null;
       ResponseContentType = null;
@@ -142,6 +168,12 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
       }
 
       if (typeof(TFeature) == typeof(IOutputPipeTransport) && _outputPipe is null)
+      {
+         feature = null;
+         return false;
+      }
+
+      if (typeof(TFeature) == typeof(IHttpRequestMetadata) && string.IsNullOrEmpty(_httpMethod))
       {
          feature = null;
          return false;
@@ -176,4 +208,8 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
    /// <inheritdoc />
    public void DeleteCookie(string name, string path = "/", string? domain = null)
       => _setCookieHeaders.Add(RawHttpCookieFormatter.FormatDeleteCookie(name, path, domain));
+
+   /// <inheritdoc />
+   public void DeleteCookie(string name, in CookieSpec spec)
+      => _setCookieHeaders.Add(RawHttpCookieFormatter.FormatDeleteCookie(name, in spec));
 }

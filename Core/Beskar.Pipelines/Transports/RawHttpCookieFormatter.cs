@@ -84,6 +84,8 @@ public static class RawHttpCookieFormatter
          ValidateHeaderValue(spec.Domain, nameof(spec));
       }
 
+      ValidateCookieSecurityConstraints(name, path, spec.Domain, spec.Secure, spec.SameSite, nameof(spec));
+
       var sb = new StringBuilder(64 + name.Length + value.Length);
       sb.Append(name).Append('=').Append(value);
 
@@ -129,7 +131,13 @@ public static class RawHttpCookieFormatter
    }
 
    /// <summary>Formats an RFC 6265 deletion <c>Set-Cookie</c> header value expiring immediately.</summary>
-   public static string FormatDeleteCookie(string name, string path = "/", string? domain = null)
+   public static string FormatDeleteCookie(
+      string name,
+      string path = "/",
+      string? domain = null,
+      bool secure = false,
+      bool httpOnly = false,
+      CookieSameSite sameSite = CookieSameSite.Unspecified)
    {
       ValidateCookieName(name);
       var effectivePath = string.IsNullOrEmpty(path) ? "/" : path;
@@ -138,6 +146,23 @@ public static class RawHttpCookieFormatter
       if (!string.IsNullOrEmpty(domain))
       {
          ValidateHeaderValue(domain, nameof(domain));
+      }
+
+      var isHostPrefix = name.StartsWith("__Host-", StringComparison.Ordinal);
+      var isSecurePrefix = name.StartsWith("__Secure-", StringComparison.Ordinal);
+      var effectiveSecure = secure || isHostPrefix || isSecurePrefix;
+
+      if (isHostPrefix)
+      {
+         if (!string.IsNullOrEmpty(domain) || !string.Equals(effectivePath, "/", StringComparison.Ordinal))
+         {
+            throw new ArgumentException("Cookies with the __Host- prefix require Path='/' and no Domain attribute.", nameof(name));
+         }
+      }
+
+      if (sameSite == CookieSameSite.None && !effectiveSecure)
+      {
+         throw new ArgumentException("Cookies with SameSite=None must also specify Secure=true.", nameof(sameSite));
       }
 
       var sb = new StringBuilder(96 + name.Length);
@@ -149,7 +174,67 @@ public static class RawHttpCookieFormatter
          sb.Append("; Domain=").Append(domain);
       }
 
+      if (effectiveSecure)
+      {
+         sb.Append("; Secure");
+      }
+
+      if (httpOnly)
+      {
+         sb.Append("; HttpOnly");
+      }
+
+      switch (sameSite)
+      {
+         case CookieSameSite.None:
+            sb.Append("; SameSite=None");
+            break;
+
+         case CookieSameSite.Lax:
+            sb.Append("; SameSite=Lax");
+            break;
+
+         case CookieSameSite.Strict:
+            sb.Append("; SameSite=Strict");
+            break;
+      }
+
       return sb.ToString();
+   }
+
+   /// <summary>Formats an RFC 6265 deletion <c>Set-Cookie</c> header value preserving security attributes from <paramref name="spec"/>.</summary>
+   public static string FormatDeleteCookie(string name, in CookieSpec spec)
+      => FormatDeleteCookie(
+         name,
+         string.IsNullOrEmpty(spec.Path) ? "/" : spec.Path,
+         spec.Domain,
+         spec.Secure,
+         spec.HttpOnly,
+         spec.SameSite);
+
+   internal static void ValidateCookieSecurityConstraints(
+      string name,
+      string effectivePath,
+      string? domain,
+      bool secure,
+      CookieSameSite sameSite,
+      string paramName)
+   {
+      if (sameSite == CookieSameSite.None && !secure)
+      {
+         throw new ArgumentException("Cookies with SameSite=None must also specify Secure=true.", paramName);
+      }
+
+      if (name.StartsWith("__Secure-", StringComparison.Ordinal) && !secure)
+      {
+         throw new ArgumentException("Cookies with the __Secure- prefix require Secure=true.", paramName);
+      }
+
+      if (name.StartsWith("__Host-", StringComparison.Ordinal)
+         && (!secure || !string.IsNullOrEmpty(domain) || !string.Equals(effectivePath, "/", StringComparison.Ordinal)))
+      {
+         throw new ArgumentException("Cookies with the __Host- prefix require Secure=true, Path='/', and no Domain attribute.", paramName);
+      }
    }
 
    private static void ValidateCookieName(string name)

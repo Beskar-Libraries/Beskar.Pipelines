@@ -122,12 +122,17 @@ public static class PipelineHttpBindingHelper
       throw new InvalidOperationException($"Type '{typeof(T).FullName}' is not registered on JsonSerializerContext '{context.GetType().FullName}'. Add [JsonSerializable(typeof({typeof(T).Name}))].");
    }
 
-   /// <summary>Deserializes a JSON request body cleanly using <paramref name="typeInfo"/>, returning a validation error on malformed JSON.</summary>
+   /// <summary>Deserializes a JSON request body cleanly using <paramref name="typeInfo"/>, enforcing <c>application/json</c> and returning a validation error on malformed JSON.</summary>
    public static async ValueTask<(bool Success, T Value, PipelineError Error)> TryReadJsonBodyAsync<T>(
       HttpContext http,
       JsonTypeInfo<T> typeInfo,
       CancellationToken ct)
    {
+      if (!http.Request.HasJsonContentType())
+      {
+         return (false, default!, PipelineError.Validation("http.json_required", "Request Content-Type must be application/json."));
+      }
+
       try
       {
          var parsed = await JsonSerializer.DeserializeAsync(http.Request.Body, typeInfo, ct).ConfigureAwait(false);

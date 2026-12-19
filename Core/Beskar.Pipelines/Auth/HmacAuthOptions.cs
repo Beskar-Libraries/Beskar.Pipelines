@@ -28,4 +28,13 @@ public sealed class HmacAuthOptions
 
    /// <summary>Maximum number of verified tokens retained in memory when <see cref="EnableVerifiedTokenCache"/> is enabled.</summary>
    public int MaxCachedTokens { get; set; } = 10_000;
+
+   /// <summary>Whether unsafe HTTP methods authenticated via session cookies enforce <c>Sec-Fetch-Site</c> and <c>Origin</c> CSRF validation (defaults to <see langword="true"/>).</summary>
+   public bool EnforceCookieCsrfProtection { get; set; } = true;
+
+   /// <summary>When <see langword="true"/>, unsafe HTTP methods authenticated via cookies are rejected if neither <c>Sec-Fetch-Site</c> nor <c>Origin</c> is present (defaults to <see langword="false"/> to allow non-browser HTTP clients).</summary>
+   public bool RequireBrowserOriginHeadersForCookieWrites { get; set; }
+
+   /// <summary>Optional allowlist of explicit cross-origin values (for example, <c>"https://app.example.com"</c>) permitted on cookie-authenticated unsafe HTTP methods.</summary>
+   public string[] AllowedCookieOrigins { get; set; } = [];
 }

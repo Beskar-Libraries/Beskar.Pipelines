@@ -266,6 +266,56 @@ public sealed class AspNetSecurityAndEdgeCaseTests
          .Throws<InvalidOperationException>();
    }
 
+   [Test]
+   public async Task CookieCsrfAndHostCookieDeletionEnforceSecurityAttributesOverKestrel()
+   {
+      var (app, address) = await StartTestServerAsync();
+
+      try
+      {
+         using var client = new HttpClient { BaseAddress = new Uri(address) };
+         var auth = app.Services.GetRequiredService<ITokenAuthenticator>();
+         var token = auth.IssueToken(new PipelinePrincipal("u-csrf", "Csrf", "t1", ["admin"], [], DateTimeOffset.UtcNow.AddHours(1)));
+
+         using var crossSitePut = new HttpRequestMessage(HttpMethod.Put, "/blobs/csrf.bin")
+         {
+            Content = new ByteArrayContent([1, 2, 3])
+         };
+         crossSitePut.Headers.TryAddWithoutValidation("Cookie", $"beskar_sid={token}");
+         crossSitePut.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "cross-site");
+         crossSitePut.Headers.TryAddWithoutValidation("Origin", "https://attacker.example");
+
+         var crossResp = await client.SendAsync(crossSitePut);
+         await Assert.That(crossResp.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+         await Assert.That((await crossResp.Content.ReadAsStringAsync()).Contains("auth.csrf_rejected", StringComparison.Ordinal)).IsTrue();
+
+         using var sameOriginPut = new HttpRequestMessage(HttpMethod.Put, "/blobs/csrf.bin")
+         {
+            Content = new ByteArrayContent([1, 2, 3])
+         };
+         sameOriginPut.Headers.TryAddWithoutValidation("Cookie", $"beskar_sid={token}");
+         sameOriginPut.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+
+         var okResp = await client.SendAsync(sameOriginPut);
+         await Assert.That(okResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+         var http = new DefaultHttpContext();
+         var transport = http.ToPipelineTransport();
+
+         await Assert.That(() => transport.SetCookie("sid", "v", new CookieSpec(Secure: false, SameSite: Contracts.Enums.CookieSameSite.None)))
+            .Throws<ArgumentException>();
+
+         transport.DeleteCookie("__Host-sid");
+         var setCookie = http.Response.Headers.SetCookie.ToString();
+         await Assert.That(setCookie.Contains("secure", StringComparison.OrdinalIgnoreCase)).IsTrue();
+      }
+      finally
+      {
+         await app.StopAsync();
+         await app.DisposeAsync();
+      }
+   }
+
    private static async Task<(WebApplication App, string Address)> StartTestServerAsync()
    {
       var builder = WebApplication.CreateSlimBuilder();

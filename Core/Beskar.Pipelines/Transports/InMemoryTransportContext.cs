@@ -67,7 +67,7 @@ public sealed class InMemoryTransportContext
    /// <summary>Outgoing cookies written via <see cref="ICookieTransport.SetCookie"/>.</summary>
    public IReadOnlyList<RecordedCookie> ResponseCookies => _responseCookies;
 
-   /// <summary>Cookie names deleted via <see cref="ICookieTransport.DeleteCookie"/>.</summary>
+   /// <summary>Cookie names deleted via <see cref="ICookieTransport.DeleteCookie(string, string, string?)"/>.</summary>
    public IReadOnlyList<string> DeletedCookies => _deletedCookies;
 
    /// <summary>Frames pushed via <see cref="IStreamPushTransport.PushAsync"/>.</summary>
@@ -221,6 +221,10 @@ public sealed class InMemoryTransportContext
 
    /// <inheritdoc />
    public void DeleteCookie(string name, string path = "/", string? domain = null)
+      => _deletedCookies.Add(name);
+
+   /// <inheritdoc />
+   public void DeleteCookie(string name, in CookieSpec spec)
       => _deletedCookies.Add(name);
 
    /// <inheritdoc />
