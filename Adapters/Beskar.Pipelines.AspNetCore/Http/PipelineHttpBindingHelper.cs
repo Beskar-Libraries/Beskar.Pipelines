@@ -84,9 +84,18 @@ public static class PipelineHttpBindingHelper
    public static bool TryParseGuid(string? raw, out Guid value)
       => Guid.TryParse(raw, CultureInfo.InvariantCulture, out value);
 
-   /// <summary>Parses a <see cref="double"/> using <see cref="CultureInfo.InvariantCulture"/>.</summary>
+   /// <summary>Parses a finite <see cref="double"/> using <see cref="CultureInfo.InvariantCulture"/> (rejecting <see cref="double.NaN"/> and infinities).</summary>
    public static bool TryParseDouble(string? raw, out double value)
-      => double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+   {
+      if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+         && double.IsFinite(value))
+      {
+         return true;
+      }
+
+      value = 0;
+      return false;
+   }
 
    /// <summary>Parses a <see cref="decimal"/> using <see cref="CultureInfo.InvariantCulture"/>.</summary>
    public static bool TryParseDecimal(string? raw, out decimal value)
@@ -148,6 +157,14 @@ public static class PipelineHttpBindingHelper
       {
          return (false, default!, PipelineError.Validation("http.invalid_json", "Request body contains invalid JSON."));
       }
+      catch (BadHttpRequestException)
+      {
+         return (false, default!, PipelineError.Validation("http.invalid_body", "Request body could not be read or exceeded size limits."));
+      }
+      catch (IOException)
+      {
+         return (false, default!, PipelineError.Validation("http.invalid_body", "Request body stream ended unexpectedly."));
+      }
    }
 
    /// <summary>Reads a URL-encoded or multipart HTTP form body cleanly, returning a validation error on missing or malformed form content.</summary>
@@ -168,6 +185,10 @@ public static class PipelineHttpBindingHelper
       catch (InvalidDataException)
       {
          return (false, null, PipelineError.Validation("http.invalid_form", "Request body contains malformed form data."));
+      }
+      catch (BadHttpRequestException)
+      {
+         return (false, null, PipelineError.Validation("http.invalid_form", "Request form body could not be read or exceeded size limits."));
       }
       catch (IOException)
       {

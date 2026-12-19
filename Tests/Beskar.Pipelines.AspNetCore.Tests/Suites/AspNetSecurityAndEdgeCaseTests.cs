@@ -6,6 +6,7 @@ using System.Text;
 using Beskar.Pipelines.AspNetCore.Http;
 using Beskar.Pipelines.AspNetCore.Tests.Fixtures;
 using Beskar.Pipelines.AspNetCore.Transport;
+using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
 using Beskar.Pipelines.DependencyInjection;
@@ -326,6 +327,24 @@ public sealed class AspNetSecurityAndEdgeCaseTests
 
       await Assert.That(() => PipelineHttpBindingHelper.GetRequiredTypeInfo<DateOnly>(AspNetJsonContext.Default))
          .Throws<InvalidOperationException>();
+
+      var badReqHttp = new DefaultHttpContext();
+      badReqHttp.Request.ContentType = "application/json";
+      badReqHttp.Request.Body = new ThrowingBodyStream(new BadHttpRequestException("Request body too large.", StatusCodes.Status413PayloadTooLarge));
+
+      var badReqResult = await PipelineHttpBindingHelper.TryReadJsonBodyAsync(badReqHttp, AspNetJsonContext.Default.Int32, CancellationToken.None);
+      await Assert.That(badReqResult.Success).IsFalse();
+      await Assert.That(badReqResult.Error.Kind).IsEqualTo(PipelineErrorKind.Validation);
+      await Assert.That(badReqResult.Error.Code).IsEqualTo("http.invalid_body");
+
+      var ioErrHttp = new DefaultHttpContext();
+      ioErrHttp.Request.ContentType = "application/json";
+      ioErrHttp.Request.Body = new ThrowingBodyStream(new IOException("Connection reset."));
+
+      var ioErrResult = await PipelineHttpBindingHelper.TryReadJsonBodyAsync(ioErrHttp, AspNetJsonContext.Default.Int32, CancellationToken.None);
+      await Assert.That(ioErrResult.Success).IsFalse();
+      await Assert.That(ioErrResult.Error.Kind).IsEqualTo(PipelineErrorKind.Validation);
+      await Assert.That(ioErrResult.Error.Code).IsEqualTo("http.invalid_body");
    }
 
    [Test]

@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.CodeAnalysis;
 
 namespace Beskar.Pipelines.Generator;
@@ -37,9 +38,72 @@ public sealed partial class PipelineGenerator : IIncrementalGenerator
    }
 
    internal static string EscapeString(string value)
-      => value
-         .Replace("\\", "\\\\")
-         .Replace("\"", "\\\"")
-         .Replace("\r", "\\r")
-         .Replace("\n", "\\n");
+   {
+      if (string.IsNullOrEmpty(value))
+      {
+         return value;
+      }
+
+      var needsEscape = false;
+
+      for (var i = 0; i < value.Length; i++)
+      {
+         if (NeedsEscape(value[i]))
+         {
+            needsEscape = true;
+            break;
+         }
+      }
+
+      if (!needsEscape)
+      {
+         return value;
+      }
+
+      var sb = new StringBuilder(value.Length + 8);
+
+      for (var i = 0; i < value.Length; i++)
+      {
+         var ch = value[i];
+
+         switch (ch)
+         {
+            case '\\':
+               sb.Append("\\\\");
+               break;
+            case '"':
+               sb.Append("\\\"");
+               break;
+            case '\0':
+               sb.Append("\\0");
+               break;
+            case '\r':
+               sb.Append("\\r");
+               break;
+            case '\n':
+               sb.Append("\\n");
+               break;
+            case '\t':
+               sb.Append("\\t");
+               break;
+            case '\u0085':
+               sb.Append("\\u0085");
+               break;
+            case '\u2028':
+               sb.Append("\\u2028");
+               break;
+            case '\u2029':
+               sb.Append("\\u2029");
+               break;
+            default:
+               sb.Append(ch);
+               break;
+         }
+      }
+
+      return sb.ToString();
+   }
+
+   private static bool NeedsEscape(char ch)
+      => ch is '\\' or '"' or '\0' or '\r' or '\n' or '\t' or '\u0085' or '\u2028' or '\u2029';
 }

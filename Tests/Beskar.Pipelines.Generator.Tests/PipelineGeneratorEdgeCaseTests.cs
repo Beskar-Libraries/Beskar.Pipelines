@@ -406,6 +406,36 @@ public sealed class PipelineGeneratorEdgeCaseTests
       await Assert.That(result.Diagnostics.Count(static d => d.Id == "BP0004")).IsGreaterThanOrEqualTo(5);
    }
 
+   [Test]
+   public async Task GeneratorEscapesUnicodeLineTerminatorsAndNullCharsInGeneratedLiterals()
+   {
+      const string source = """
+         using System.Threading;
+         using System.Threading.Tasks;
+         using Beskar.Pipelines.Contracts.Attributes;
+         using Beskar.Pipelines.Contracts.Interfaces;
+         using Beskar.Pipelines.Contracts.Models;
+
+         namespace Sample;
+
+         [RateLimit("b\0\t\u0085\u2028\u2029\"\\", 5, 60)]
+         public sealed record TrickyBucketCmd : ICommand<PipelineResult<int>>;
+
+         public sealed class TrickyBucketHandler : ICommandHandler<TrickyBucketCmd, PipelineResult<int>>
+         {
+            public ValueTask<PipelineResult<int>> HandleAsync(TrickyBucketCmd r, PipelineContext c, CancellationToken ct)
+               => ValueTask.FromResult(PipelineResult<int>.Ok(1));
+         }
+         """;
+
+      var (updated, result) = RunAndCompile(source);
+      var dispatch = GetGeneratedMap(result)["BeskarPipelines.Dispatch.g.cs"];
+
+      await Assert.That(result.Diagnostics.Length).IsEqualTo(0);
+      await Assert.That(updated.GetDiagnostics().Any(static d => d.Severity == DiagnosticSeverity.Error)).IsFalse();
+      await Assert.That(dispatch.Contains("""\0\t\u0085\u2028\u2029\"\\""", StringComparison.Ordinal)).IsTrue();
+   }
+
    private static (CSharpCompilation Updated, GeneratorDriverRunResult Result) RunAndCompile(string source)
    {
       var compilation = GeneratorTestHarness.CreateCompilation(source);
