@@ -23,10 +23,15 @@ public static class PipelineBuilderExtensions
          var options = new HmacAuthOptions();
          configure(options);
 
-         builder.Services.Replace(ServiceDescriptor.Singleton(options));
+         var keyMaterial = HmacKeyMaterial.ExtractAndValidate(options);
+         var sanitizedOptions = options.CloneWithoutSecrets();
+         options.ClearSecretReferences();
+
+         builder.Services.Replace(ServiceDescriptor.Singleton(sanitizedOptions));
          builder.Services.Replace(ServiceDescriptor.Singleton<ITokenAuthenticator>(sp =>
             new HmacSessionAuthenticator(
-               options,
+               sanitizedOptions,
+               keyMaterial,
                sp.GetRequiredService<TimeProvider>(),
                sp.GetService<ITokenRevocationStore>())));
 

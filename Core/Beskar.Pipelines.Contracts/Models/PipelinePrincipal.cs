@@ -49,12 +49,15 @@ public sealed class PipelinePrincipal
       DateTimeOffset expiresAtUtc,
       string tokenId)
    {
+      string[] rolesCopy = roles is { Length: > 0 } ? [.. roles] : [];
+      string[] scopesCopy = scopes is { Length: > 0 } ? [.. scopes] : [];
+
       IsAuthenticated = isAuthenticated;
       UserId = userId;
       DisplayName = displayName;
       TenantId = tenantId;
-      Roles = roles;
-      Scopes = scopes;
+      Roles = rolesCopy;
+      Scopes = scopesCopy;
       ExpiresAtUtc = expiresAtUtc;
       TokenId = tokenId;
       PartitionKey = BuildPartitionKey(isAuthenticated, tenantId, userId);

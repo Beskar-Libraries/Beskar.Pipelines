@@ -73,8 +73,10 @@ public static class PipelineContextHelper
       var options = services.GetRequiredService<HmacAuthOptions>();
       var localizer = services.GetRequiredService<IPipelineLocalizer>();
       var metrics = services.GetService<PipelineMetrics>();
+      var timeProvider = services.GetService<TimeProvider>();
+      var revocationStore = services.GetService<ITokenRevocationStore>();
 
-      return TryAuthorizeCore(context, authenticator, options, localizer, metrics, requirement, out error);
+      return TryAuthorizeCore(context, authenticator, options, localizer, metrics, requirement, out error, timeProvider, revocationStore);
    }
 
    /// <summary>Enforces <paramref name="requirement"/> on <paramref name="context"/>, throwing <see cref="PipelineAuthorizationException"/> on failure.</summary>
@@ -127,13 +129,26 @@ public static class PipelineContextHelper
       IPipelineLocalizer localizer,
       PipelineMetrics? metrics,
       AuthorizationRequirement? requirement,
-      out PipelineError error)
+      out PipelineError error,
+      TimeProvider? timeProvider = null,
+      ITokenRevocationStore? revocationStore = null)
    {
       PipelinePrincipal principal;
 
       if (context.IsAuthenticated)
       {
          principal = context.Principal;
+         var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
+
+         if (principal.ExpiresAtUtc <= now
+            || (revocationStore is not null && !string.IsNullOrEmpty(principal.TokenId) && revocationStore.IsRevoked(principal.TokenId)))
+         {
+            context.Principal = PipelinePrincipal.Anonymous;
+            metrics?.RecordAuthFailure();
+            var msg = localizer.GetString(context.Language, "auth.invalid_token");
+            error = PipelineError.Unauthorized("auth.invalid_token", msg);
+            return false;
+         }
       }
       else
       {

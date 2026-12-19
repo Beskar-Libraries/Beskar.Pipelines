@@ -19,12 +19,19 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
    private const int MaxPayloadUtf8Bytes = 4096;
    private const long MinUnixSeconds = -62135596800L;
    private const long MaxUnixSeconds = 253402300799L;
+   private const string TokenVersionV2 = "v2";
 
    private readonly byte[] _primaryKey;
    private readonly byte[][] _verificationKeys;
    private readonly TimeProvider _timeProvider;
    private readonly ITokenRevocationStore? _revocationStore;
    private readonly VerifiedTokenCache? _tokenCache;
+
+   private readonly string _expectedIssuer;
+   private readonly string _escapedIssuer;
+   private readonly string _expectedAudience;
+   private readonly string _escapedAudience;
+   private readonly long? _minIssuedAtUnix;
 
    private int _keyState;
    private int _disposed;
@@ -34,30 +41,30 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       HmacAuthOptions options,
       TimeProvider? timeProvider = null,
       ITokenRevocationStore? revocationStore = null)
+      : this(options, HmacKeyMaterial.ExtractAndValidate(options), timeProvider, revocationStore)
+   {
+   }
+
+   internal HmacSessionAuthenticator(
+      HmacAuthOptions options,
+      HmacKeyMaterial keyMaterial,
+      TimeProvider? timeProvider = null,
+      ITokenRevocationStore? revocationStore = null)
    {
       ArgumentNullException.ThrowIfNull(options);
-      ArgumentException.ThrowIfNullOrWhiteSpace(options.SecretKey);
+      ArgumentNullException.ThrowIfNull(keyMaterial);
 
-      _primaryKey = Encoding.UTF8.GetBytes(options.SecretKey);
+      keyMaterial.TakeKeys(out _primaryKey, out _verificationKeys);
       _timeProvider = timeProvider ?? TimeProvider.System;
       _revocationStore = revocationStore;
       _tokenCache = options.EnableVerifiedTokenCache
          ? new VerifiedTokenCache(options.MaxCachedTokens)
          : null;
-
-      var keys = new List<byte[]>(1 + options.PreviousSecretKeys.Length) { _primaryKey };
-
-      for (var i = 0; i < options.PreviousSecretKeys.Length; i++)
-      {
-         var prev = options.PreviousSecretKeys[i];
-
-         if (!string.IsNullOrWhiteSpace(prev))
-         {
-            keys.Add(Encoding.UTF8.GetBytes(prev));
-         }
-      }
-
-      _verificationKeys = [.. keys];
+      _expectedIssuer = string.IsNullOrWhiteSpace(options.Issuer) ? string.Empty : options.Issuer.Trim();
+      _escapedIssuer = EscapeField(_expectedIssuer);
+      _expectedAudience = string.IsNullOrWhiteSpace(options.Audience) ? string.Empty : options.Audience.Trim();
+      _escapedAudience = EscapeField(_expectedAudience);
+      _minIssuedAtUnix = options.MinIssuedAtUtc?.ToUnixTimeSeconds();
    }
 
    /// <inheritdoc />
@@ -66,6 +73,7 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
       ArgumentNullException.ThrowIfNull(principal);
 
+      var issuedAtUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
       var expiresUnix = principal.ExpiresAtUtc.ToUnixTimeSeconds();
       var rolesCsv = JoinEscapedCsv(principal.Roles.Span);
       var scopesCsv = JoinEscapedCsv(principal.Scopes.Span);
@@ -75,7 +83,7 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
 
       var payloadText = string.Create(
          CultureInfo.InvariantCulture,
-         $"{EscapeField(principal.UserId)}|{EscapeField(principal.DisplayName)}|{EscapeField(principal.TenantId ?? string.Empty)}|{rolesCsv}|{scopesCsv}|{expiresUnix}|{EscapeField(tokenId)}");
+         $"{TokenVersionV2}|{_escapedIssuer}|{_escapedAudience}|{issuedAtUnix}|{EscapeField(principal.UserId)}|{EscapeField(principal.DisplayName)}|{EscapeField(principal.TenantId ?? string.Empty)}|{rolesCsv}|{scopesCsv}|{expiresUnix}|{EscapeField(tokenId)}");
 
       var payloadByteCount = Encoding.UTF8.GetByteCount(payloadText);
 
@@ -206,15 +214,64 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       var maxChars = Encoding.UTF8.GetMaxCharCount(payloadLen);
       using var textOwner = SpanOwner<char>.Allocate(maxChars);
       var charLen = Encoding.UTF8.GetChars(payloadBytes, textOwner.Span);
-      ReadOnlySpan<char> remaining = textOwner.Span[..charLen];
 
-      if (!TryReadSegment(ref remaining, out var userSpan)
+      if (!TryParsePayload(textOwner.Span[..charLen], out var parsedPrincipal))
+      {
+         return false;
+      }
+
+      if (Volatile.Read(ref _disposed) != 0)
+      {
+         return false;
+      }
+
+      principal = parsedPrincipal;
+      _tokenCache?.Set(token, principal, _timeProvider.GetUtcNow());
+
+      if (Volatile.Read(ref _disposed) != 0)
+      {
+         _tokenCache?.Remove(token);
+         principal = null;
+         return false;
+      }
+
+      return true;
+   }
+
+   private bool TryParsePayload(ReadOnlySpan<char> remaining, [NotNullWhen(true)] out PipelinePrincipal? principal)
+   {
+      principal = null;
+
+      if (!TryReadSegment(ref remaining, out var versionSpan)
+         || !versionSpan.SequenceEqual(TokenVersionV2.AsSpan())
+         || !TryReadSegment(ref remaining, out var issSpan)
+         || !TryReadSegment(ref remaining, out var audSpan)
+         || !TryReadSegment(ref remaining, out var iatSpan)
+         || !TryReadSegment(ref remaining, out var userSpan)
          || !TryReadSegment(ref remaining, out var nameSpan)
          || !TryReadSegment(ref remaining, out var tenantSpan)
          || !TryReadSegment(ref remaining, out var rolesSpan)
          || !TryReadSegment(ref remaining, out var scopesSpan)
          || !TryReadSegment(ref remaining, out var expSpan)
          || remaining.IndexOf('|') >= 0)
+      {
+         return false;
+      }
+
+      if (!string.Equals(UnescapeSpan(issSpan), _expectedIssuer, StringComparison.Ordinal)
+         || !string.Equals(UnescapeSpan(audSpan), _expectedAudience, StringComparison.Ordinal))
+      {
+         return false;
+      }
+
+      if (!long.TryParse(iatSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out var iatUnix)
+         || iatUnix < MinUnixSeconds
+         || iatUnix > MaxUnixSeconds)
+      {
+         return false;
+      }
+
+      if (_minIssuedAtUnix is { } minIat && iatUnix < minIat)
       {
          return false;
       }
@@ -254,21 +311,7 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       var roles = SplitEscapedCsv(rolesSpan);
       var scopes = SplitEscapedCsv(scopesSpan);
 
-      if (Volatile.Read(ref _disposed) != 0)
-      {
-         return false;
-      }
-
       principal = new PipelinePrincipal(userId, displayName, tenantId, roles, scopes, expiresAt, tokenId);
-      _tokenCache?.Set(token, principal, _timeProvider.GetUtcNow());
-
-      if (Volatile.Read(ref _disposed) != 0)
-      {
-         _tokenCache?.Remove(token);
-         principal = null;
-         return false;
-      }
-
       return true;
    }
 
@@ -342,17 +385,15 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
 
       try
       {
+         var matched = 0;
+
          for (var i = 0; i < _verificationKeys.Length; i++)
          {
             HMACSHA256.HashData(_verificationKeys[i], payloadBytes, expectedMac);
-
-            if (CryptographicOperations.FixedTimeEquals(candidateMac, expectedMac))
-            {
-               return true;
-            }
+            matched |= CryptographicOperations.FixedTimeEquals(candidateMac, expectedMac) ? 1 : 0;
          }
 
-         return false;
+         return matched != 0;
       }
       finally
       {
@@ -361,7 +402,7 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       }
    }
 
-   private static bool TryReadSegment(ref ReadOnlySpan<char> source, out ReadOnlySpan<char> segment)
+   private static bool TryReadSegment(scoped ref ReadOnlySpan<char> source, out ReadOnlySpan<char> segment)
    {
       var idx = source.IndexOf('|');
 

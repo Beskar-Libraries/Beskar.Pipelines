@@ -3,10 +3,14 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Beskar.Pipelines.Auth;
+using Beskar.Pipelines.Contracts.Enums;
+using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
+using Beskar.Pipelines.DependencyInjection;
 using Beskar.Pipelines.Dispatch;
 using Beskar.Pipelines.Tests.Fixtures;
 using Beskar.Pipelines.Transports;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Beskar.Pipelines.Tests.Suites;
 
@@ -362,5 +366,164 @@ public sealed class HmacSecurityAndAdversarialTests
 
          await Assert.That(escapeAuth.TryAuthenticate(tok, out _)).IsTrue();
       }
+   }
+
+   [Test]
+   public async Task WeakKeysAreRejectedRawByteKeysWorkAndDiOptionsRetainNoSecrets()
+   {
+      var clock = new ManualTimeProvider();
+
+      await Assert.That(() => new HmacSessionAuthenticator(new HmacAuthOptions { SecretKey = "too-short" }, clock))
+         .Throws<ArgumentException>();
+      await Assert.That(() => new HmacSessionAuthenticator(
+         new HmacAuthOptions { SecretKey = "valid-primary-secret-key-32bytes!", PreviousSecretKeys = ["short-prev"] },
+         clock))
+         .Throws<ArgumentException>();
+      await Assert.That(() => new HmacSessionAuthenticator(
+         new HmacAuthOptions { SecretKeyBytes = new byte[16] },
+         clock))
+         .Throws<ArgumentException>();
+      await Assert.That(() => new HmacSessionAuthenticator(
+         new HmacAuthOptions { SecretKeyBytes = new byte[32], PreviousSecretKeyBytes = [new byte[16]] },
+         clock))
+         .Throws<ArgumentException>();
+
+      var prevBytes = Enumerable.Range(1, 32).Select(static i => (byte)i).ToArray();
+      var currBytes = Enumerable.Range(33, 32).Select(static i => (byte)i).ToArray();
+
+      using var oldByteAuth = new HmacSessionAuthenticator(new HmacAuthOptions { SecretKeyBytes = prevBytes }, clock);
+      using var newByteAuth = new HmacSessionAuthenticator(
+         new HmacAuthOptions { SecretKeyBytes = currBytes, PreviousSecretKeyBytes = [prevBytes] },
+         clock);
+
+      var oldTok = oldByteAuth.IssueToken(new PipelinePrincipal("u-b1", "Old", null, [], [], clock.GetUtcNow().AddHours(1)));
+      var newTok = newByteAuth.IssueToken(new PipelinePrincipal("u-b2", "New", null, [], [], clock.GetUtcNow().AddHours(1)));
+
+      await Assert.That(newByteAuth.TryAuthenticate(oldTok, out var rp1) && rp1!.UserId == "u-b1").IsTrue();
+      await Assert.That(newByteAuth.TryAuthenticate(newTok, out var rp2) && rp2!.UserId == "u-b2").IsTrue();
+
+      var services = new ServiceCollection();
+      services
+         .AddBeskarPipelines()
+         .UseTimeProvider(clock)
+         .UseHmacAuthentication(o =>
+         {
+            o.SecretKey = "di-singleton-secret-must-not-stay";
+            o.PreviousSecretKeys = ["di-prev-secret-must-not-stay-32b!"];
+            o.Issuer = "svc-a";
+            o.Audience = "web";
+         });
+
+      await using var provider = services.BuildServiceProvider(new ServiceProviderOptions
+      {
+         ValidateOnBuild = true,
+         ValidateScopes = true
+      });
+
+      var registeredOptions = provider.GetRequiredService<HmacAuthOptions>();
+      var authenticator = provider.GetRequiredService<ITokenAuthenticator>();
+      var issued = authenticator.IssueToken(new PipelinePrincipal("u-di", "Di", null, [], [], clock.GetUtcNow().AddHours(1)));
+
+      await Assert.That(registeredOptions.SecretKey).IsEqualTo(string.Empty);
+      await Assert.That(registeredOptions.PreviousSecretKeys.Length).IsEqualTo(0);
+      await Assert.That(registeredOptions.SecretKeyBytes.IsEmpty).IsTrue();
+      await Assert.That(registeredOptions.PreviousSecretKeyBytes.Length).IsEqualTo(0);
+      await Assert.That(registeredOptions.Issuer).IsEqualTo("svc-a");
+      await Assert.That(registeredOptions.Audience).IsEqualTo("web");
+      await Assert.That(authenticator.TryAuthenticate(issued, out var diPrincipal) && diPrincipal!.UserId == "u-di").IsTrue();
+   }
+
+   [Test]
+   public async Task IssuerAudienceMinIssuedAtAndVersionMarkerAreStrictlyEnforced()
+   {
+      var clock = new ManualTimeProvider();
+      const string sharedSecret = "shared-domain-sep-secret-32bytes!";
+
+      using var serviceA = new HmacSessionAuthenticator(
+         new HmacAuthOptions { SecretKey = sharedSecret, Issuer = "svc-a", Audience = "api-a" },
+         clock);
+      using var serviceB = new HmacSessionAuthenticator(
+         new HmacAuthOptions { SecretKey = sharedSecret, Issuer = "svc-b", Audience = "api-a" },
+         clock);
+      using var serviceNoClaims = new HmacSessionAuthenticator(
+         new HmacAuthOptions { SecretKey = sharedSecret },
+         clock);
+
+      var tokenA = serviceA.IssueToken(new PipelinePrincipal("u-1", "User", null, [], [], clock.GetUtcNow().AddHours(1)));
+
+      await Assert.That(serviceA.TryAuthenticate(tokenA, out _)).IsTrue();
+      await Assert.That(serviceB.TryAuthenticate(tokenA, out _)).IsFalse();
+      await Assert.That(serviceNoClaims.TryAuthenticate(tokenA, out _)).IsFalse();
+
+      clock.Advance(TimeSpan.FromMinutes(5));
+      var cutoff = clock.GetUtcNow();
+      var tokenAfterCutoff = serviceA.IssueToken(new PipelinePrincipal("u-2", "User2", null, [], [], clock.GetUtcNow().AddHours(1)));
+
+      using var serviceACutoff = new HmacSessionAuthenticator(
+         new HmacAuthOptions { SecretKey = sharedSecret, Issuer = "svc-a", Audience = "api-a", MinIssuedAtUtc = cutoff },
+         clock);
+
+      await Assert.That(serviceACutoff.TryAuthenticate(tokenA, out _)).IsFalse();
+      await Assert.That(serviceACutoff.TryAuthenticate(tokenAfterCutoff, out var p2) && p2!.UserId == "u-2").IsTrue();
+
+      var nowUnix = clock.GetUtcNow().ToUnixTimeSeconds();
+      var expUnix = clock.GetUtcNow().AddHours(1).ToUnixTimeSeconds();
+      var wrongVersionPayload = Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"v9|||{nowUnix}|u-1|User|t1|admin|read|{expUnix}|tok-v9"));
+      var wrongVersionMac = HMACSHA256.HashData(Encoding.UTF8.GetBytes(sharedSecret), wrongVersionPayload);
+      var wrongVersionToken = $"{Base64Url.EncodeToString(wrongVersionPayload)}.{Base64Url.EncodeToString(wrongVersionMac)}";
+
+      var unversionedPayload = Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"u-1|User|t1|admin|read|{expUnix}|tok-unver"));
+      var unversionedMac = HMACSHA256.HashData(Encoding.UTF8.GetBytes(sharedSecret), unversionedPayload);
+      var unversionedToken = $"{Base64Url.EncodeToString(unversionedPayload)}.{Base64Url.EncodeToString(unversionedMac)}";
+
+      await Assert.That(serviceNoClaims.TryAuthenticate(wrongVersionToken, out _)).IsFalse();
+      await Assert.That(serviceNoClaims.TryAuthenticate(unversionedToken, out _)).IsFalse();
+   }
+
+   [Test]
+   public async Task PrePopulatedPrincipalRevalidatesExpiryAndRevocationAndCopiesRoleScopeArrays()
+   {
+      var clock = new ManualTimeProvider();
+      var mutableRoles = new[] { "member" };
+      var mutableScopes = new[] { "read" };
+      var principal = new PipelinePrincipal("u-imm", "Imm", "t1", mutableRoles, mutableScopes, clock.GetUtcNow().AddMinutes(10), "jti-prepop");
+
+      mutableRoles[0] = "admin";
+      mutableScopes[0] = "admin:all";
+
+      await Assert.That(principal.HasRole("member")).IsTrue();
+      await Assert.That(principal.HasRole("admin")).IsFalse();
+      await Assert.That(principal.HasAllScopes(["read"])).IsTrue();
+      await Assert.That(principal.HasAllScopes(["admin:all"])).IsFalse();
+
+      var services = new ServiceCollection();
+      services
+         .AddBeskarPipelines()
+         .UseTimeProvider(clock)
+         .UseHmacAuthentication(o => o.SecretKey = "prepop-revalidation-key-32bytes!");
+
+      await using var provider = services.BuildServiceProvider();
+      var revocations = provider.GetRequiredService<ITokenRevocationStore>();
+
+      var ctx = new PipelineContext();
+      ctx.Initialize(new InMemoryTransportContext(), 0);
+      ctx.Principal = principal;
+
+      await Assert.That(PipelineContextHelper.TryAuthorize(ctx, provider, AuthorizationRequirement.AuthenticatedOnly, out _)).IsTrue();
+
+      revocations.Revoke("jti-prepop", clock.GetUtcNow().AddHours(1));
+
+      await Assert.That(PipelineContextHelper.TryAuthorize(ctx, provider, AuthorizationRequirement.AuthenticatedOnly, out var revErr)).IsFalse();
+      await Assert.That(revErr.Kind).IsEqualTo(PipelineErrorKind.Unauthorized);
+      await Assert.That(ctx.IsAuthenticated).IsFalse();
+
+      var expPrincipal = new PipelinePrincipal("u-exp", "Exp", "t1", ["member"], [], clock.GetUtcNow().AddMinutes(5), "jti-exp");
+      ctx.Principal = expPrincipal;
+
+      clock.Advance(TimeSpan.FromMinutes(6));
+
+      await Assert.That(PipelineContextHelper.TryAuthorize(ctx, provider, AuthorizationRequirement.AuthenticatedOnly, out var expErr)).IsFalse();
+      await Assert.That(expErr.Kind).IsEqualTo(PipelineErrorKind.Unauthorized);
+      await Assert.That(ctx.IsAuthenticated).IsFalse();
    }
 }

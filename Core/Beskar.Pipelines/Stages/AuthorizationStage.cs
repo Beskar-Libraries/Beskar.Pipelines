@@ -19,13 +19,17 @@ public sealed class AuthorizationStage<TRequest, TResponse> : IPipelineStage<TRe
    private readonly HmacAuthOptions _options;
    private readonly IPipelineLocalizer _localizer;
    private readonly PipelineMetrics? _metrics;
+   private readonly TimeProvider? _timeProvider;
+   private readonly ITokenRevocationStore? _revocationStore;
 
    /// <summary>Initializes a new <see cref="AuthorizationStage{TRequest, TResponse}"/>.</summary>
    public AuthorizationStage(
       ITokenAuthenticator authenticator,
       HmacAuthOptions options,
       IPipelineLocalizer localizer,
-      PipelineMetrics? metrics = null)
+      PipelineMetrics? metrics = null,
+      TimeProvider? timeProvider = null,
+      ITokenRevocationStore? revocationStore = null)
    {
       ArgumentNullException.ThrowIfNull(authenticator);
       ArgumentNullException.ThrowIfNull(options);
@@ -35,6 +39,8 @@ public sealed class AuthorizationStage<TRequest, TResponse> : IPipelineStage<TRe
       _options = options;
       _localizer = localizer;
       _metrics = metrics;
+      _timeProvider = timeProvider;
+      _revocationStore = revocationStore;
    }
 
    /// <inheritdoc />
@@ -52,7 +58,9 @@ public sealed class AuthorizationStage<TRequest, TResponse> : IPipelineStage<TRe
          _localizer,
          _metrics,
          context.AuthorizationRequirement,
-         out var error))
+         out var error,
+         _timeProvider,
+         _revocationStore))
       {
          return ValueTask.FromResult(TResponse.FromError(in error));
       }

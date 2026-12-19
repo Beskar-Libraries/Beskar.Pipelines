@@ -4,15 +4,17 @@
 
 ## HMAC-SHA256 Session & Bearer Tokens
 
-`HmacSessionAuthenticator` issues compact, self-contained tokens signed with HMAC-SHA256 (`CryptographicOperations.FixedTimeEquals`) and zeroizes signing key buffers on `Dispose`:
+`HmacSessionAuthenticator` issues compact, self-contained `v2` tokens (with version tag, optional `iss`/`aud` domain separation, and `iat` claim) signed with HMAC-SHA256 (`CryptographicOperations.FixedTimeEquals`) using keys of at least 32 bytes (`SecretKey` or raw `SecretKeyBytes`), never retaining secret material in the DI singleton `HmacAuthOptions`, and zeroizing signing key buffers on `Dispose`:
 
 ```csharp
 services
    .AddBeskarPipelines()
    .UseHmacAuthentication(auth =>
    {
-      auth.SecretKey = currentSigningSecret;
-      auth.PreviousSecretKeys = [previousSigningSecret]; // zero-downtime key rotation
+      auth.SecretKeyBytes = currentSigningKeyBytes; // or SecretKey (>= 32 bytes)
+      auth.PreviousSecretKeyBytes = [previousSigningKeyBytes]; // zero-downtime key rotation
+      auth.Issuer = "orders-api";
+      auth.Audience = "web";
       auth.CookieName = "beskar_sid";
       auth.TokenLifetime = TimeSpan.FromHours(12);
       auth.EnableVerifiedTokenCache = true;
@@ -21,8 +23,8 @@ services
 ```
 
 * **Token extraction order**: `Authorization: Bearer <token>` metadata first, then `ICookieTransport` (`CookieName`), then `FallbackTokenMetadataKey` (`X-Session-Token`).
-* **Verified-token cache**: Bounded span-keyed cache (`132 ns / 0 B` vs `526 ns` cold HMAC-SHA256). Always re-checks expiration and `ITokenRevocationStore.IsRevoked(tokenId)` on every hit.
-* **Key rotation**: Newly issued tokens use `SecretKey`; verification checks `SecretKey` first, then each entry in `PreviousSecretKeys`.
+* **Verified-token cache**: Bounded span-keyed cache (`132 ns / 0 B` vs `526 ns` cold HMAC-SHA256). Always re-checks expiration and `ITokenRevocationStore.IsRevoked(tokenId)` on every hit, and pre-populated `PipelineContext.Principal` instances are also re-checked for expiry and revocation during authorization.
+* **Key rotation & domain separation**: Newly issued tokens use the primary key; verification evaluates all configured keys without early-return timing leakage. Configure `Issuer`, `Audience`, and optional `MinIssuedAtUtc` for cross-service isolation and emergency bulk invalidation.
 
 ## Authorization & Multi-Tenant Isolation
 

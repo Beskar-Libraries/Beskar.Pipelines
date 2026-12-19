@@ -5,11 +5,29 @@ namespace Beskar.Pipelines.Auth;
 /// </summary>
 public sealed class HmacAuthOptions
 {
-   /// <summary>Primary shared secret used to sign newly issued HMAC-SHA256 session tokens.</summary>
+   /// <summary>Minimum required key length in bytes for HMAC-SHA256 signing and verification secrets (256 bits).</summary>
+   public const int MinimumSecretKeyBytes = 32;
+
+   /// <summary>Primary shared secret (at least 32 UTF-8 bytes) used to sign newly issued HMAC-SHA256 session tokens.</summary>
    public string SecretKey { get; set; } = string.Empty;
 
-   /// <summary>Optional previous secret keys accepted during verification for zero-downtime key rotation.</summary>
+   /// <summary>Optional raw byte primary signing secret (at least 32 bytes), avoiding immutable managed string retention when provided.</summary>
+   public ReadOnlyMemory<byte> SecretKeyBytes { get; set; }
+
+   /// <summary>Optional previous secret keys (each at least 32 UTF-8 bytes) accepted during verification for zero-downtime key rotation.</summary>
    public string[] PreviousSecretKeys { get; set; } = [];
+
+   /// <summary>Optional raw byte previous secret keys (each at least 32 bytes) accepted during verification for zero-downtime key rotation.</summary>
+   public ReadOnlyMemory<byte>[] PreviousSecretKeyBytes { get; set; } = [];
+
+   /// <summary>Optional token issuer (<c>iss</c>) embedded in issued v2 tokens and strictly enforced during authentication for domain separation.</summary>
+   public string? Issuer { get; set; }
+
+   /// <summary>Optional token audience (<c>aud</c>) embedded in issued v2 tokens and strictly enforced during authentication for domain separation.</summary>
+   public string? Audience { get; set; }
+
+   /// <summary>Optional minimum <c>iat</c> UTC timestamp; tokens issued before this cutoff are rejected for emergency bulk invalidation.</summary>
+   public DateTimeOffset? MinIssuedAtUtc { get; set; }
 
    /// <summary>Cookie name used when the active transport supports <c>ICookieTransport</c>.</summary>
    public string CookieName { get; set; } = "beskar_sid";
@@ -37,4 +55,29 @@ public sealed class HmacAuthOptions
 
    /// <summary>Optional allowlist of explicit cross-origin values (for example, <c>"https://app.example.com"</c>) permitted on cookie-authenticated unsafe HTTP methods.</summary>
    public string[] AllowedCookieOrigins { get; set; } = [];
+
+   internal HmacAuthOptions CloneWithoutSecrets()
+      => new()
+      {
+         Issuer = Issuer,
+         Audience = Audience,
+         MinIssuedAtUtc = MinIssuedAtUtc,
+         CookieName = CookieName,
+         AuthorizationHeaderName = AuthorizationHeaderName,
+         FallbackTokenMetadataKey = FallbackTokenMetadataKey,
+         TokenLifetime = TokenLifetime,
+         EnableVerifiedTokenCache = EnableVerifiedTokenCache,
+         MaxCachedTokens = MaxCachedTokens,
+         EnforceCookieCsrfProtection = EnforceCookieCsrfProtection,
+         RequireBrowserOriginHeadersForCookieWrites = RequireBrowserOriginHeadersForCookieWrites,
+         AllowedCookieOrigins = AllowedCookieOrigins is { Length: > 0 } ? [.. AllowedCookieOrigins] : []
+      };
+
+   internal void ClearSecretReferences()
+   {
+      SecretKey = string.Empty;
+      SecretKeyBytes = default;
+      PreviousSecretKeys = [];
+      PreviousSecretKeyBytes = [];
+   }
 }
