@@ -124,6 +124,7 @@ public sealed partial class PipelineGenerator
 
                      streamHandlers.Add(new StreamHandlerSpec(
                         lifetime,
+                        IsPubliclyAccessible(queryType) && IsPubliclyAccessible(itemType),
                         handlerGlobal,
                         queryType.ToDisplayString(GlobalTypeFormat),
                         queryType.Name,
@@ -169,6 +170,7 @@ public sealed partial class PipelineGenerator
 
    private static CompilationInfoSpec DiscoverCompilationInfo(Compilation compilation, CancellationToken ct)
    {
+      var assemblyIdentifier = SanitizeAssemblyIdentifier(compilation.AssemblyName);
       var hasAspNetCoreAdapter = compilation.GetTypeByMetadataName(AspNetBindingHelperMetadata) is not null;
       var list = new List<StageSpec>(KnownStageMetadataNames.Length);
       var ignoredDiagnostics = new List<DiagnosticSpec>();
@@ -193,7 +195,7 @@ public sealed partial class PipelineGenerator
          TryExtractStage(symbol, attr, isBuiltIn: true, list, ignoredDiagnostics);
       }
 
-      return new CompilationInfoSpec(hasAspNetCoreAdapter, new SequenceArray<StageSpec>(list.ToArray()));
+      return new CompilationInfoSpec(assemblyIdentifier, hasAspNetCoreAdapter, new SequenceArray<StageSpec>(list.ToArray()));
    }
 
    private static MaybeSpec<PipelineAssemblySpec> BuildAssemblySpec(
@@ -418,6 +420,7 @@ public sealed partial class PipelineGenerator
       }
 
       var spec = new PipelineAssemblySpec(
+         compilationInfo.AssemblyIdentifier,
          compilationInfo.HasAspNetCoreAdapter,
          new SequenceArray<HandlerSpec>(validHandlers.ToArray()),
          new SequenceArray<StreamHandlerSpec>(validStreamHandlers.ToArray()),
@@ -765,6 +768,7 @@ public sealed partial class PipelineGenerator
       return new HandlerSpec(
          kind,
          lifetime,
+         IsPubliclyAccessible(requestType) && IsPubliclyAccessible(responseType),
          handlerGlobal,
          requestType.ToDisplayString(GlobalTypeFormat),
          requestType.Name,
@@ -1519,5 +1523,83 @@ public sealed partial class PipelineGenerator
 
       tokenName = string.Empty;
       return false;
+   }
+
+   private static string SanitizeAssemblyIdentifier(string? assemblyName)
+   {
+      if (string.IsNullOrWhiteSpace(assemblyName))
+      {
+         return "Assembly";
+      }
+
+      var source = assemblyName!;
+      var buffer = new char[source.Length + 1];
+      var pos = 0;
+      var capitalizeNext = true;
+
+      for (var i = 0; i < source.Length; i++)
+      {
+         var c = source[i];
+
+         if (char.IsLetterOrDigit(c))
+         {
+            if (pos == 0 && char.IsDigit(c))
+            {
+               buffer[pos++] = '_';
+            }
+
+            buffer[pos++] = capitalizeNext ? char.ToUpperInvariant(c) : c;
+            capitalizeNext = false;
+         }
+         else
+         {
+            capitalizeNext = true;
+         }
+      }
+
+      return pos == 0 ? "Assembly" : new string(buffer, 0, pos);
+   }
+
+   private static bool IsPubliclyAccessible(ITypeSymbol type)
+   {
+      if (type is IArrayTypeSymbol arrayType)
+      {
+         return IsPubliclyAccessible(arrayType.ElementType);
+      }
+
+      if (type is IPointerTypeSymbol or IFunctionPointerTypeSymbol)
+      {
+         return false;
+      }
+
+      if (type is ITypeParameterSymbol)
+      {
+         return true;
+      }
+
+      if (type is not INamedTypeSymbol named)
+      {
+         return type.SpecialType != SpecialType.None;
+      }
+
+      for (var current = named; current is not null; current = current.ContainingType)
+      {
+         if (current.DeclaredAccessibility != Accessibility.Public)
+         {
+            return false;
+         }
+      }
+
+      var args = named.TypeArguments;
+
+      for (var i = 0; i < args.Length; i++)
+      {
+         if (!IsPubliclyAccessible(args[i]))
+         {
+            return false;
+         }
+      }
+
+      return true;
    }
 }

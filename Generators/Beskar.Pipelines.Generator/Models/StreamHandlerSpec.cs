@@ -4,6 +4,7 @@ namespace Beskar.Pipelines.Generator.Models;
 
 internal readonly record struct StreamHandlerSpec(
    HandlerLifetimeKind Lifetime,
+   bool IsPubliclyAccessible,
    string HandlerTypeGlobalName,
    string QueryTypeGlobalName,
    string QueryDisplayName,

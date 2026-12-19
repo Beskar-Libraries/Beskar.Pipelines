@@ -76,6 +76,8 @@ public static class PipelineServiceCollectionExtensions
          services.TryAddSingleton(typeof(ResponseCacheStage<,>));
          services.TryAddSingleton(typeof(IdempotencyStage<,>));
 
+         services.TryAddSingleton(typeof(PipelineEventDispatch<>));
+
          services.TryAddSingleton<PipelineContextPool>(static sp => new PipelineContextPool(
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<PipelineOptions>().MaxPooledContexts));

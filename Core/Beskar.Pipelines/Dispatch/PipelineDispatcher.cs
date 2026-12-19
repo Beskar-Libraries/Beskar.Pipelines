@@ -1,10 +1,12 @@
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Beskar.Pipelines.Dispatch;
 
 /// <summary>
-/// Scoped pipeline dispatcher delegating <see cref="PipelineContext"/> pooling to a shared singleton <see cref="PipelineContextPool"/>.
+/// Scoped pipeline dispatcher delegating <see cref="PipelineContext"/> pooling to a shared singleton <see cref="PipelineContextPool"/>
+/// and routing cross-assembly events through <see cref="PipelineEventDispatch{TEvent}"/>.
 /// </summary>
 public sealed class PipelineDispatcher : IPipelineDispatcher
 {
@@ -37,4 +39,24 @@ public sealed class PipelineDispatcher : IPipelineDispatcher
    /// <inheritdoc />
    public void ReturnContext(PipelineContext context)
       => _contextPool.Return(context);
+
+   /// <inheritdoc />
+   public ValueTask PublishAsync<TEvent>(
+      TEvent domainEvent,
+      PipelineContext context,
+      CancellationToken ct = default)
+      where TEvent : IEvent
+      => Services
+         .GetRequiredService<PipelineEventDispatch<TEvent>>()
+         .PublishAsync(domainEvent, context, Services, EventBridge, ct);
+
+   /// <inheritdoc />
+   public ValueTask PublishParallelAsync<TEvent>(
+      TEvent domainEvent,
+      PipelineContext context,
+      CancellationToken ct = default)
+      where TEvent : IEvent
+      => Services
+         .GetRequiredService<PipelineEventDispatch<TEvent>>()
+         .PublishParallelAsync(domainEvent, context, Services, EventBridge, ct);
 }
