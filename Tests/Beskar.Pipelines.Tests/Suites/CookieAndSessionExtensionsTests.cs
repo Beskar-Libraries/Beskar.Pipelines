@@ -119,6 +119,20 @@ public sealed class CookieAndSessionExtensionsTests
    [Arguments("ok", "v", "/;bad", null)]
    [Arguments("ok", "v", "/", "d\n.com")]
    [Arguments("ok", "v", "/", "d;bad.com")]
+   [Arguments("bad(name)", "v", "/", null)]
+   [Arguments("bad@name", "v", "/", null)]
+   [Arguments("bad/name", "v", "/", null)]
+   [Arguments("bad\u001Bname", "v", "/", null)]
+   [Arguments("bad\u00E9name", "v", "/", null)]
+   [Arguments("ok", "val\"quote", "/", null)]
+   [Arguments("ok", "val,comma", "/", null)]
+   [Arguments("ok", "val\\slash", "/", null)]
+   [Arguments("ok", "val space", "/", null)]
+   [Arguments("ok", "val\u001Besc", "/", null)]
+   [Arguments("ok", "val\u0085nel", "/", null)]
+   [Arguments("ok", "v", "/\u00E9", null)]
+   [Arguments("ok", "v", "/", "bad domain.com")]
+   [Arguments("ok", "v", "/", "bad/domain.com")]
    public async Task FormatSetCookieRejectsEveryInjectionAndDelimiterVector(
       string name,
       string value,

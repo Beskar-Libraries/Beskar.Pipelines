@@ -12,8 +12,8 @@ namespace Beskar.Pipelines.Transports;
 /// </summary>
 public static class RawHttpCookieFormatter
 {
-   private static readonly SearchValues<char> ForbiddenNameChars = SearchValues.Create("\r\n\0;= \t");
-   private static readonly SearchValues<char> ForbiddenValueChars = SearchValues.Create("\r\n\0;");
+   private static readonly SearchValues<char> AllowedNameChars =
+      SearchValues.Create("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
 
    /// <summary>Parses a raw HTTP <c>Cookie</c> header using span slicing and extracts <paramref name="name"/>.</summary>
    public static bool TryFindCookie(
@@ -74,14 +74,14 @@ public static class RawHttpCookieFormatter
    public static string FormatSetCookie(string name, string value, in CookieSpec spec)
    {
       ValidateCookieName(name);
-      ValidateHeaderValue(value, nameof(value));
+      ValidateCookieValue(value, nameof(value));
 
       var path = string.IsNullOrEmpty(spec.Path) ? "/" : spec.Path;
-      ValidateHeaderValue(path, nameof(spec));
+      ValidateCookiePath(path, nameof(spec));
 
       if (!string.IsNullOrEmpty(spec.Domain))
       {
-         ValidateHeaderValue(spec.Domain, nameof(spec));
+         ValidateCookieDomain(spec.Domain, nameof(spec));
       }
 
       ValidateCookieSecurityConstraints(name, path, spec.Domain, spec.Secure, spec.SameSite, nameof(spec));
@@ -141,11 +141,11 @@ public static class RawHttpCookieFormatter
    {
       ValidateCookieName(name);
       var effectivePath = string.IsNullOrEmpty(path) ? "/" : path;
-      ValidateHeaderValue(effectivePath, nameof(path));
+      ValidateCookiePath(effectivePath, nameof(path));
 
       if (!string.IsNullOrEmpty(domain))
       {
-         ValidateHeaderValue(domain, nameof(domain));
+         ValidateCookieDomain(domain, nameof(domain));
       }
 
       var isHostPrefix = name.StartsWith("__Host-", StringComparison.Ordinal);
@@ -241,19 +241,61 @@ public static class RawHttpCookieFormatter
    {
       ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
-      if (name.AsSpan().IndexOfAny(ForbiddenNameChars) >= 0)
+      if (name.AsSpan().ContainsAnyExcept(AllowedNameChars))
       {
-         throw new ArgumentException("Cookie name contains invalid RFC 6265 or control characters.", nameof(name));
+         throw new ArgumentException("Cookie name contains invalid RFC 6265 token characters.", nameof(name));
       }
    }
 
-   private static void ValidateHeaderValue(string value, string paramName)
+   private static void ValidateCookieValue(string value, string paramName)
    {
       ArgumentNullException.ThrowIfNull(value, paramName);
 
-      if (value.AsSpan().IndexOfAny(ForbiddenValueChars) >= 0)
+      var span = value.AsSpan();
+
+      for (var i = 0; i < span.Length; i++)
       {
-         throw new ArgumentException("Cookie attribute or value contains forbidden control or delimiter characters.", paramName);
+         var ch = span[i];
+
+         if (ch is < '\x21' or > '\x7E' or '"' or ',' or ';' or '\\')
+         {
+            throw new ArgumentException("Cookie value contains forbidden RFC 6265 control, delimiter, or non-ASCII characters.", paramName);
+         }
+      }
+   }
+
+   private static void ValidateCookiePath(string path, string paramName)
+   {
+      ArgumentNullException.ThrowIfNull(path, paramName);
+
+      var span = path.AsSpan();
+
+      for (var i = 0; i < span.Length; i++)
+      {
+         var ch = span[i];
+
+         if (ch is < '\x21' or > '\x7E' or ';')
+         {
+            throw new ArgumentException("Cookie Path contains forbidden control, delimiter, or non-ASCII characters.", paramName);
+         }
+      }
+   }
+
+   private static void ValidateCookieDomain(string domain, string paramName)
+   {
+      ArgumentNullException.ThrowIfNull(domain, paramName);
+
+      var span = domain.AsSpan();
+
+      for (var i = 0; i < span.Length; i++)
+      {
+         var ch = span[i];
+         var valid = ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '.' or '-';
+
+         if (!valid)
+         {
+            throw new ArgumentException("Cookie Domain contains invalid hostname or control characters.", paramName);
+         }
       }
    }
 }

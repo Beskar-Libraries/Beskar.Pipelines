@@ -110,6 +110,14 @@ public sealed class AcceptLanguageAndCorrelationMatrixTests
    [Arguments("bad\u0001ctrl", false, null)]
    [Arguments("bad\u001Fctrl", false, null)]
    [Arguments("bad\u007Fdel", false, null)]
+   [Arguments("trailing\r\n", false, null)]
+   [Arguments("\r\nleading", false, null)]
+   [Arguments("\tleading", false, null)]
+   [Arguments("bad\u0085nel", false, null)]
+   [Arguments("bad\u00E9latin", false, null)]
+   [Arguments("bad\u2028sep", false, null)]
+   [Arguments("bad\u2029sep", false, null)]
+   [Arguments("has space", false, null)]
    public async Task ApplyCorrelationValidatesControlCharsAndTrimsSafeIncomingHeaders(
       string incoming,
       bool shouldPreserve,
@@ -154,6 +162,30 @@ public sealed class AcceptLanguageAndCorrelationMatrixTests
       {
          await Assert.That(ctx.CorrelationId.Length).IsEqualTo(16);
       }
+   }
+
+   [Test]
+   public async Task ApplyCorrelationNormalizesAndSanitizesPrePopulatedContextCorrelationId()
+   {
+      var trailingCrlfTransport = new InMemoryTransportContext(correlationId: "abc\r\n");
+      var crlfCtx = new PipelineContext();
+      crlfCtx.Initialize(trailingCrlfTransport, 0);
+
+      PipelineContextHelper.ApplyCorrelation(crlfCtx);
+
+      await Assert.That(crlfCtx.CorrelationId.Contains('\r')).IsFalse();
+      await Assert.That(crlfCtx.CorrelationId.Contains('\n')).IsFalse();
+      await Assert.That(crlfCtx.CorrelationId.Length).IsEqualTo(16);
+      await Assert.That(trailingCrlfTransport.ResponseMetadata["X-Correlation-Id"]).IsEqualTo(crlfCtx.CorrelationId);
+
+      var paddedTransport = new InMemoryTransportContext(correlationId: "  req-42  ");
+      var paddedCtx = new PipelineContext();
+      paddedCtx.Initialize(paddedTransport, 0);
+
+      PipelineContextHelper.ApplyCorrelation(paddedCtx);
+
+      await Assert.That(paddedCtx.CorrelationId).IsEqualTo("req-42");
+      await Assert.That(paddedTransport.ResponseMetadata["X-Correlation-Id"]).IsEqualTo("req-42");
    }
 
    [Test]

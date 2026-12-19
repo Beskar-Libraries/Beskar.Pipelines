@@ -24,20 +24,17 @@ public static class PipelineContextHelper
    /// <summary>Ensures <see cref="PipelineContext.CorrelationId"/> is safely populated and written to response metadata.</summary>
    public static void ApplyCorrelation(PipelineContext context)
    {
-      var correlationId = context.CorrelationId;
-
-      if (!IsSafeCorrelationId(correlationId))
+      if (!TryNormalizeCorrelationId(context.CorrelationId, out var correlationId))
       {
-         if (context.Transport.TryGetMetadata(CorrelationStage<object, object>.HeaderName, out var incoming)
-            && IsSafeCorrelationId(incoming))
-         {
-            correlationId = incoming.Trim();
-         }
-         else
+         if (!context.Transport.TryGetMetadata(CorrelationStage<object, object>.HeaderName, out var incoming)
+            || !TryNormalizeCorrelationId(incoming, out correlationId))
          {
             correlationId = NextFastId();
          }
+      }
 
+      if (!ReferenceEquals(context.CorrelationId, correlationId))
+      {
          context.CorrelationId = correlationId;
       }
 
@@ -366,17 +363,19 @@ public static class PipelineContextHelper
          }
       });
 
-   private static bool IsSafeCorrelationId(string? value)
+   private static bool TryNormalizeCorrelationId(string? value, out string normalized)
    {
-      if (string.IsNullOrWhiteSpace(value))
+      if (string.IsNullOrEmpty(value))
       {
+         normalized = string.Empty;
          return false;
       }
 
-      var span = value.AsSpan().Trim();
+      var span = value.AsSpan().Trim(' ');
 
       if (span.IsEmpty || span.Length > MaxCorrelationIdLength)
       {
+         normalized = string.Empty;
          return false;
       }
 
@@ -384,12 +383,14 @@ public static class PipelineContextHelper
       {
          var ch = span[i];
 
-         if (ch < ' ' || ch == '\x7F')
+         if (ch is < '\x21' or > '\x7E')
          {
+            normalized = string.Empty;
             return false;
          }
       }
 
+      normalized = span.Length == value.Length ? value : new string(span);
       return true;
    }
 
