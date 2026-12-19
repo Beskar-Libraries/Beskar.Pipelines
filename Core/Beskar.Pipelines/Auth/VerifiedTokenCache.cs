@@ -44,9 +44,17 @@ internal sealed class VerifiedTokenCache
 
       lock (_locks[shardIndex])
       {
+         var lookup = shard.GetAlternateLookup<ReadOnlySpan<char>>();
+
+         if (lookup.ContainsKey(token))
+         {
+            lookup[token] = principal;
+            return;
+         }
+
          if (shard.Count >= _maxPerShard)
          {
-            PruneOrClear(shard, nowUtc, _maxPerShard);
+            PruneOrEvict(shard, nowUtc, _maxPerShard);
          }
 
          shard[new string(token)] = principal;
@@ -76,7 +84,7 @@ internal sealed class VerifiedTokenCache
       }
    }
 
-   private static void PruneOrClear(Dictionary<string, PipelinePrincipal> shard, DateTimeOffset nowUtc, int maxPerShard)
+   private static void PruneOrEvict(Dictionary<string, PipelinePrincipal> shard, DateTimeOffset nowUtc, int maxPerShard)
    {
       List<string>? expired = null;
 
@@ -102,6 +110,22 @@ internal sealed class VerifiedTokenCache
          }
       }
 
-      shard.Clear();
+      var targetEvictions = Math.Max(1, maxPerShard / 4);
+      var toRemove = new List<string>(targetEvictions);
+
+      foreach (var pair in shard)
+      {
+         toRemove.Add(pair.Key);
+
+         if (toRemove.Count >= targetEvictions)
+         {
+            break;
+         }
+      }
+
+      for (var i = 0; i < toRemove.Count; i++)
+      {
+         shard.Remove(toRemove[i]);
+      }
    }
 }
