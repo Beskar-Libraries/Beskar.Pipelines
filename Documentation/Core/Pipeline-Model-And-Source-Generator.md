@@ -45,16 +45,20 @@ public sealed class ServerTimingStage<TRequest, TResponse>(TimeProvider clock)
 
 ## Multi-Assembly Modular Monoliths
 
-Each assembly with handlers emits public, assembly-named extensions alongside its internal `AddGeneratedPipelineHandlers()` / `MapGeneratedPipelineEndpoints()` aliases so a host assembly can compose multiple modules cleanly with zero naming collisions:
+Each assembly with handlers emits public, assembly-named extensions alongside its internal `AddGeneratedPipelineHandlers()` / `MapGeneratedPipelineEndpoints()` aliases so a host assembly can compose multiple modules cleanly with zero naming collisions. By default the prefix is sanitized from `<AssemblyName>`, or can be customized via `[assembly: PipelineModule("Orders")]`:
 
 ```csharp
+// Optional override inside MyCompany.Platform.Orders.csproj
+[assembly: PipelineModule("Orders")]
+
+// Host Program.cs
 builder.Services
    .AddBeskarPipelines()
-   .AddOrdersModulePipelineHandlers()
+   .AddOrdersPipelineHandlers()
    .AddBillingModulePipelineHandlers()
    .AddGeneratedPipelineHandlers();
 
-app.MapOrdersModulePipelineEndpoints(OrdersJsonContext.Default);
+app.MapOrdersPipelineEndpoints(OrdersJsonContext.Default);
 app.MapBillingModulePipelineEndpoints(BillingJsonContext.Default);
 ```
 

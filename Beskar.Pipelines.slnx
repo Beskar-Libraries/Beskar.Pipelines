@@ -32,6 +32,12 @@
       <Project Path="Examples/Beskar.Pipelines.Example.AspNetCore/Beskar.Pipelines.Example.AspNetCore.csproj" />
       <Project Path="Examples/Beskar.Pipelines.Example.FullStack/Beskar.Pipelines.Example.FullStack.csproj" />
    </Folder>
+   <Folder Name="/Examples/MultiAssembly/">
+      <Project Path="Examples/MultiAssembly/Beskar.Pipelines.Example.MultiAssembly.Shared/Beskar.Pipelines.Example.MultiAssembly.Shared.csproj" />
+      <Project Path="Examples/MultiAssembly/Beskar.Pipelines.Example.MultiAssembly.Orders/Beskar.Pipelines.Example.MultiAssembly.Orders.csproj" />
+      <Project Path="Examples/MultiAssembly/Beskar.Pipelines.Example.MultiAssembly.Billing/Beskar.Pipelines.Example.MultiAssembly.Billing.csproj" />
+      <Project Path="Examples/MultiAssembly/Beskar.Pipelines.Example.MultiAssembly.Host/Beskar.Pipelines.Example.MultiAssembly.Host.csproj" />
+   </Folder>
    <Folder Name="/Benchmarks/">
       <Project Path="Benchmarks/Beskar.Pipelines.Benchmarks/Beskar.Pipelines.Benchmarks.csproj" />
    </Folder>

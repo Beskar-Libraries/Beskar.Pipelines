@@ -170,7 +170,8 @@ public sealed partial class PipelineGenerator
 
    private static CompilationInfoSpec DiscoverCompilationInfo(Compilation compilation, CancellationToken ct)
    {
-      var assemblyIdentifier = SanitizeAssemblyIdentifier(compilation.AssemblyName);
+      var moduleOverride = ExtractAssemblyModuleName(compilation);
+      var assemblyIdentifier = SanitizeAssemblyIdentifier(moduleOverride ?? compilation.AssemblyName);
       var hasAspNetCoreAdapter = compilation.GetTypeByMetadataName(AspNetBindingHelperMetadata) is not null;
       var list = new List<StageSpec>(KnownStageMetadataNames.Length);
       var ignoredDiagnostics = new List<DiagnosticSpec>();
@@ -1523,6 +1524,28 @@ public sealed partial class PipelineGenerator
 
       tokenName = string.Empty;
       return false;
+   }
+
+   private static string? ExtractAssemblyModuleName(Compilation compilation)
+   {
+      var attrs = compilation.Assembly.GetAttributes();
+
+      for (var i = 0; i < attrs.Length; i++)
+      {
+         var attr = attrs[i];
+
+         if (attr.AttributeClass is not null && HasMetadataName(attr.AttributeClass, PipelineModuleAttributeMetadata))
+         {
+            var raw = ExtractFirstStringArg(attr);
+
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+               return raw;
+            }
+         }
+      }
+
+      return null;
    }
 
    private static string SanitizeAssemblyIdentifier(string? assemblyName)

@@ -38,6 +38,7 @@ public sealed partial class PipelineGenerator
    private const string DistributedEventAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.DistributedEventAttribute";
    private const string PipelineStageAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineStageAttribute";
    private const string PipelineHandlerAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineHandlerAttribute";
+   private const string PipelineModuleAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineModuleAttribute";
 
    private static readonly string[] KnownStageMetadataNames =
    [

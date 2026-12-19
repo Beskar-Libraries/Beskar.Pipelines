@@ -52,6 +52,8 @@ public sealed class PipelineGeneratorMultiAssemblyTests
          using Beskar.Pipelines.Contracts.Models;
          using Shared.Contracts;
 
+         [assembly: PipelineModule("Orders")]
+
          namespace Orders.Module;
 
          public sealed record CreateOrderCmd(string Sku) : ICommand<PipelineResult<string>>;
@@ -159,7 +161,7 @@ public sealed class PipelineGeneratorMultiAssemblyTests
          {
             public static void VerifyEndpointSignatureCompiles(IEndpointRouteBuilder endpoints)
             {
-               endpoints.MapOrdersModulePipelineEndpoints();
+               endpoints.MapOrdersPipelineEndpoints();
                endpoints.MapBillingModulePipelineEndpoints();
             }
 
@@ -173,8 +175,8 @@ public sealed class PipelineGeneratorMultiAssemblyTests
                services
                   .AddBeskarPipelines()
                   .UseExternalEventBridge(bridge)
-                  .AddOrdersModulePipelineHandlers()
-                  .AddOrdersModulePipelineHandlers()
+                  .AddOrdersPipelineHandlers()
+                  .AddOrdersPipelineHandlers()
                   .AddBillingModulePipelineHandlers()
                   .AddGeneratedPipelineHandlers();
 
