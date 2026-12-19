@@ -93,6 +93,9 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
    /// <inheritdoc />
    public void SetContentType(string contentType)
    {
+      ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
+      ValidateHeaderValue(contentType, nameof(contentType));
+
       ResponseContentType = contentType;
       _responseHeaders["Content-Type"] = contentType;
    }
@@ -155,7 +158,12 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
 
    /// <inheritdoc />
    public void SetResponseMetadata(string key, string value)
-      => _responseHeaders[key] = value;
+   {
+      ValidateHeaderName(key, nameof(key));
+      ValidateHeaderValue(value, nameof(value));
+
+      _responseHeaders[key] = value;
+   }
 
    /// <inheritdoc />
    public bool TryGetFeature<TFeature>([NotNullWhen(true)] out TFeature? feature)
@@ -212,4 +220,31 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
    /// <inheritdoc />
    public void DeleteCookie(string name, in CookieSpec spec)
       => _setCookieHeaders.Add(RawHttpCookieFormatter.FormatDeleteCookie(name, in spec));
+
+   private static void ValidateHeaderName(string name, string paramName)
+   {
+      ArgumentException.ThrowIfNullOrWhiteSpace(name, paramName);
+
+      if (name.AsSpan().ContainsAnyExcept(RawHttpCookieFormatter.AllowedNameChars))
+      {
+         throw new ArgumentException("HTTP header name contains invalid RFC 9110 token characters.", paramName);
+      }
+   }
+
+   private static void ValidateHeaderValue(string value, string paramName)
+   {
+      ArgumentNullException.ThrowIfNull(value, paramName);
+
+      var span = value.AsSpan();
+
+      for (var i = 0; i < span.Length; i++)
+      {
+         var ch = span[i];
+
+         if (ch != '\t' && ch is < '\x20' or > '\x7E')
+         {
+            throw new ArgumentException("HTTP header value contains forbidden control or non-ASCII characters.", paramName);
+         }
+      }
+   }
 }

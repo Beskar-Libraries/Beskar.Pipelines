@@ -121,6 +121,7 @@ public sealed class InMemoryTransportContext
    public InMemoryTransportContext WithFormField(string name, string value)
    {
       ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
       _formFields ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
       _formFields[name] = value;
       return this;
@@ -130,6 +131,7 @@ public sealed class InMemoryTransportContext
    public InMemoryTransportContext WithFormFile(FormFilePart file)
    {
       ArgumentNullException.ThrowIfNull(file);
+
       _formFiles ??= [];
       _formFiles.Add(file);
       return this;
@@ -230,6 +232,11 @@ public sealed class InMemoryTransportContext
    /// <inheritdoc />
    public ValueTask PushAsync(string eventName, ReadOnlyMemory<byte> payload, CancellationToken ct = default)
    {
+      if (ct.IsCancellationRequested)
+      {
+         return ValueTask.FromCanceled(ct);
+      }
+
       _pushedFrames.Add(new PushedFrame(eventName, payload.ToArray()));
       return ValueTask.CompletedTask;
    }

@@ -28,7 +28,7 @@ public static class PipelineSessionExtensions
          }
       }
 
-      /// <summary>Clears the active session token cookie or metadata and optionally revokes the current token server-side.</summary>
+      /// <summary>Clears the active session token cookie or metadata, resets <see cref="PipelineContext.Principal"/> to anonymous, and optionally revokes the current token server-side.</summary>
       public void ClearSessionToken(
          HmacAuthOptions options,
          ITokenRevocationStore? revocationStore = null,
@@ -43,6 +43,8 @@ public static class PipelineSessionExtensions
          {
             revocationStore.Revoke(context.Principal.TokenId, context.Principal.ExpiresAtUtc);
          }
+
+         context.Principal = PipelinePrincipal.Anonymous;
 
          if (context.Transport.TryGetFeature<ICookieTransport>(out var cookies))
          {

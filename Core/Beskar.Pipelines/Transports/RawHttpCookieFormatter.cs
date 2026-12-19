@@ -12,7 +12,7 @@ namespace Beskar.Pipelines.Transports;
 /// </summary>
 public static class RawHttpCookieFormatter
 {
-   private static readonly SearchValues<char> AllowedNameChars =
+   internal static readonly SearchValues<char> AllowedNameChars =
       SearchValues.Create("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
 
    /// <summary>Parses a raw HTTP <c>Cookie</c> header using span slicing and extracts <paramref name="name"/>.</summary>
@@ -62,7 +62,14 @@ public static class RawHttpCookieFormatter
 
          if (keySpan.Equals(name, StringComparison.Ordinal))
          {
-            value = new string(pair[(eq + 1)..].Trim());
+            var valSpan = pair[(eq + 1)..].Trim();
+
+            if (valSpan.Length >= 2 && valSpan[0] == '"' && valSpan[^1] == '"')
+            {
+               valSpan = valSpan[1..^1];
+            }
+
+            value = new string(valSpan);
             return true;
          }
       }

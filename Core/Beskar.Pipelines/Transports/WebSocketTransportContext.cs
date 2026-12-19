@@ -152,6 +152,11 @@ public sealed class WebSocketTransportContext : ITransportContext, IStreamPushTr
    /// <inheritdoc />
    public ValueTask PushAsync(string eventName, ReadOnlyMemory<byte> payload, CancellationToken ct = default)
    {
+      if (ct.IsCancellationRequested)
+      {
+         return ValueTask.FromCanceled(ct);
+      }
+
       if (_recordPushedFrames)
       {
          _pushedFrames.Add(new PushedFrame(eventName, payload.ToArray()));
