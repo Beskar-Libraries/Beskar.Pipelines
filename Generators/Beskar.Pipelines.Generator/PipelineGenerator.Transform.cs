@@ -792,6 +792,7 @@ public sealed partial class PipelineGenerator
       var idempotency = new IdempotencyMetadataSpec(false, 300, false);
       var concurrencyLimit = new ConcurrencyLimitMetadataSpec(false, string.Empty, 1);
       var responseCache = new ResponseCacheMetadataSpec(false, 60, true, false);
+      var varyByPrincipalExplicit = false;
       var retry = new RetryMetadataSpec(false, 1, 0);
       int? timeoutMs = null;
 
@@ -852,7 +853,7 @@ public sealed partial class PipelineGenerator
             }
             else if (string.Equals(meta, CacheResponseAttributeMetadata, StringComparison.Ordinal))
             {
-               responseCache = ExtractResponseCacheMetadata(a);
+               responseCache = ExtractResponseCacheMetadata(a, out varyByPrincipalExplicit);
             }
             else if (string.Equals(meta, RetryAttributeMetadata, StringComparison.Ordinal))
             {
@@ -873,9 +874,17 @@ public sealed partial class PipelineGenerator
             requestIfaces.Add(GetMetadataName(allIfaces[i]));
          }
 
-         if (responseCache.IsRequired && IsUnsafeCacheKeyType(reqNamed))
+         if (responseCache.IsRequired)
          {
-            responseCache = responseCache with { HasUnsafeCacheKey = true };
+            if (auth.IsRequired && !allowAnonymous && !varyByPrincipalExplicit)
+            {
+               responseCache = responseCache with { VaryByPrincipal = true };
+            }
+
+            if (IsUnsafeCacheKeyType(reqNamed))
+            {
+               responseCache = responseCache with { HasUnsafeCacheKey = true };
+            }
          }
       }
 
@@ -1024,11 +1033,12 @@ public sealed partial class PipelineGenerator
       return new ConcurrencyLimitMetadataSpec(true, bucket, maxConcurrent);
    }
 
-   private static ResponseCacheMetadataSpec ExtractResponseCacheMetadata(AttributeData attr)
+   private static ResponseCacheMetadataSpec ExtractResponseCacheMetadata(AttributeData attr, out bool varyByPrincipalExplicit)
    {
       var ttlSeconds = 60;
       var varyByLanguage = true;
       var varyByPrincipal = false;
+      varyByPrincipalExplicit = false;
 
       if (attr.ConstructorArguments.Length >= 1 && attr.ConstructorArguments[0].Value is int ttl)
       {
@@ -1046,6 +1056,7 @@ public sealed partial class PipelineGenerator
          else if (string.Equals(named.Key, "VaryByPrincipal", StringComparison.Ordinal) && named.Value.Value is bool princ)
          {
             varyByPrincipal = princ;
+            varyByPrincipalExplicit = true;
          }
       }
 

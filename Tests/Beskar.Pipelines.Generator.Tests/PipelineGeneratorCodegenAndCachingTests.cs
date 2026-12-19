@@ -194,4 +194,81 @@ public sealed class PipelineGeneratorCodegenAndCachingTests
       await Assert.That(allOutputReasons.Count).IsGreaterThan(0);
       await Assert.That(allOutputReasons.All(static r => r is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged)).IsTrue();
    }
+
+   [Test]
+   public async Task AuthorizedCachedQueryDefaultsVaryByPrincipalToTrueUnlessExplicitlyDisabledOrAnonymous()
+   {
+      const string source = """
+         using System.Threading;
+         using System.Threading.Tasks;
+         using Beskar.Pipelines.Contracts.Attributes;
+         using Beskar.Pipelines.Contracts.Interfaces;
+         using Beskar.Pipelines.Contracts.Models;
+
+         namespace Sample;
+
+         [Authorize]
+         [CacheResponse(60)]
+         public sealed record AuthDefaultCacheQuery(int Id) : IQuery<PipelineResult<string>>;
+
+         public sealed class AuthDefaultCacheHandler : IQueryHandler<AuthDefaultCacheQuery, PipelineResult<string>>
+         {
+            public ValueTask<PipelineResult<string>> HandleAsync(AuthDefaultCacheQuery q, PipelineContext c, CancellationToken ct)
+               => ValueTask.FromResult(PipelineResult<string>.Ok("a"));
+         }
+
+         [CacheResponse(60)]
+         [Authorize]
+         public sealed record ReversedOrderAuthCacheQuery(int Id) : IQuery<PipelineResult<string>>;
+
+         public sealed class ReversedOrderAuthCacheHandler : IQueryHandler<ReversedOrderAuthCacheQuery, PipelineResult<string>>
+         {
+            public ValueTask<PipelineResult<string>> HandleAsync(ReversedOrderAuthCacheQuery q, PipelineContext c, CancellationToken ct)
+               => ValueTask.FromResult(PipelineResult<string>.Ok("b"));
+         }
+
+         [Authorize]
+         [CacheResponse(60, VaryByPrincipal = false)]
+         public sealed record AuthExplicitSharedCacheQuery(int Id) : IQuery<PipelineResult<string>>;
+
+         public sealed class AuthExplicitSharedCacheHandler : IQueryHandler<AuthExplicitSharedCacheQuery, PipelineResult<string>>
+         {
+            public ValueTask<PipelineResult<string>> HandleAsync(AuthExplicitSharedCacheQuery q, PipelineContext c, CancellationToken ct)
+               => ValueTask.FromResult(PipelineResult<string>.Ok("c"));
+         }
+
+         [Authorize]
+         [AllowAnonymous]
+         [CacheResponse(60)]
+         public sealed record AllowAnonCacheQuery(int Id) : IQuery<PipelineResult<string>>;
+
+         public sealed class AllowAnonCacheHandler : IQueryHandler<AllowAnonCacheQuery, PipelineResult<string>>
+         {
+            public ValueTask<PipelineResult<string>> HandleAsync(AllowAnonCacheQuery q, PipelineContext c, CancellationToken ct)
+               => ValueTask.FromResult(PipelineResult<string>.Ok("d"));
+         }
+
+         [CacheResponse(60)]
+         public sealed record PublicCacheQuery(int Id) : IQuery<PipelineResult<string>>;
+
+         public sealed class PublicCacheHandler : IQueryHandler<PublicCacheQuery, PipelineResult<string>>
+         {
+            public ValueTask<PipelineResult<string>> HandleAsync(PublicCacheQuery q, PipelineContext c, CancellationToken ct)
+               => ValueTask.FromResult(PipelineResult<string>.Ok("e"));
+         }
+         """;
+
+      var (_, result) = GeneratorTestHarness.Run(GeneratorTestHarness.CreateCompilation(source));
+      var dispatchCode = result.GeneratedTrees
+         .First(static t => Path.GetFileName(t.FilePath) == "BeskarPipelines.Dispatch.g.cs")
+         .GetText()
+         .ToString();
+
+      await Assert.That(result.Diagnostics.Length).IsEqualTo(0);
+      await Assert.That(dispatchCode.Contains("new(\"global::Sample.AuthDefaultCacheQuery\", 60, true, true);", StringComparison.Ordinal)).IsTrue();
+      await Assert.That(dispatchCode.Contains("new(\"global::Sample.ReversedOrderAuthCacheQuery\", 60, true, true);", StringComparison.Ordinal)).IsTrue();
+      await Assert.That(dispatchCode.Contains("new(\"global::Sample.AuthExplicitSharedCacheQuery\", 60, true, false);", StringComparison.Ordinal)).IsTrue();
+      await Assert.That(dispatchCode.Contains("new(\"global::Sample.AllowAnonCacheQuery\", 60, true, false);", StringComparison.Ordinal)).IsTrue();
+      await Assert.That(dispatchCode.Contains("new(\"global::Sample.PublicCacheQuery\", 60, true, false);", StringComparison.Ordinal)).IsTrue();
+   }
 }

@@ -12,6 +12,6 @@ public sealed class CacheResponseAttribute(int ttlSeconds) : Attribute
    /// <summary>Whether cache keys vary by resolved caller language.</summary>
    public bool VaryByLanguage { get; init; } = true;
 
-   /// <summary>Whether cache keys vary by authenticated principal partition key.</summary>
+   /// <summary>Whether cache keys vary by authenticated principal partition key. Defaults to <see langword="true"/> automatically when combined with <see cref="AuthorizeAttribute"/> unless explicitly set to <see langword="false"/>.</summary>
    public bool VaryByPrincipal { get; init; }
 }

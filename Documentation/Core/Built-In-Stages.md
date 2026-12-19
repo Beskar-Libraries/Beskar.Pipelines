@@ -17,7 +17,7 @@ Stages execute in ascending `Order`. Conditional stages are omitted completely f
 | `310` | `FeatureGateStage` *(adapter)* | `[FeatureGate("key")]` | Evaluates `Beskar.FeatureFlags` with populated principal before consuming quotas. |
 | `350` | `ConcurrencyLimitStage` | `[ConcurrencyLimit("bucket", max)]` | Non-blocking bulkhead limiting in-flight concurrency (`Retry-After: 1`). |
 | `400` | `RateLimitStage` | `[RateLimit("bucket", permits, sec)]` | Fixed-window limiter partitioned by `Principal.PartitionKey` or `RemoteAddress`, sets `X-RateLimit-*` / `Retry-After`. |
-| `420` | `ResponseCacheStage` | `[CacheResponse(ttlSec)]` | Bounded response cache varying by language/principal (`X-Cache: HIT` / `MISS`). |
+| `420` | `ResponseCacheStage` | `[CacheResponse(ttlSec)]` | Bounded response cache varying by language/principal (`X-Cache: HIT` / `MISS`); defaults `VaryByPrincipal = true` on `[Authorize]` queries. |
 | `450` | `IdempotencyStage` | `[Idempotent(ttlSec)]` | Deduplicates retries by `Idempotency-Key` (`X-Idempotent-Replay: true`); abandons on transient failures. |
 | `480` | `AuditStage` *(adapter)* | `[Audited]` | Records executed requests, outcomes, and duration into `Beskar.Audit`. |
 
