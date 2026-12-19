@@ -120,7 +120,7 @@ public sealed partial class PipelineGenerator
                   {
                      var queryType = iface.TypeArguments[0];
                      var itemType = iface.TypeArguments[1];
-                     var streamAuth = ExtractStreamAuthMetadata(queryType);
+                     var streamAuth = ExtractStreamQueryMetadata(queryType, out var queryAttrs, out var queryIfaces);
                      var httpEndpoint = ExtractHttpEndpointSpec(queryType, itemType, isStreamQuery: true);
 
                      streamHandlers.Add(new StreamHandlerSpec(
@@ -130,6 +130,8 @@ public sealed partial class PipelineGenerator
                         queryType.ToDisplayString(GlobalTypeFormat),
                         queryType.Name,
                         itemType.ToDisplayString(GlobalTypeFormat),
+                        new SequenceArray<string>(queryAttrs),
+                        new SequenceArray<string>(queryIfaces),
                         streamAuth,
                         httpEndpoint,
                         location));
@@ -425,7 +427,58 @@ public sealed partial class PipelineGenerator
          }
 
          seenStreams[sh.QueryTypeGlobalName] = sh;
-         validStreamHandlers.Add(sh with { Location = null });
+
+         HashSet<string>? reportedControls = null;
+         var queryAttrs = sh.QueryAttributeMetadataNames.Array;
+
+         for (var a = 0; a < queryAttrs.Length; a++)
+         {
+            var attrMeta = queryAttrs[a];
+
+            if (!IsUnsupportedStreamAttribute(attrMeta, sortedStages))
+            {
+               continue;
+            }
+
+            reportedControls ??= new HashSet<string>(StringComparer.Ordinal);
+
+            if (reportedControls.Add(attrMeta))
+            {
+               diagBuilder.Add(
+                  UnsupportedStreamControlRule.Id,
+                  sh.Location?.ToLocation(),
+                  sh.QueryDisplayName,
+                  FormatControlDisplayName(attrMeta, isAttribute: true));
+            }
+         }
+
+         var queryIfaces = sh.QueryInterfaceMetadataNames.Array;
+
+         for (var f = 0; f < queryIfaces.Length; f++)
+         {
+            var ifaceMeta = queryIfaces[f];
+
+            if (!IsUnsupportedStreamInterface(ifaceMeta, sortedStages))
+            {
+               continue;
+            }
+
+            reportedControls ??= new HashSet<string>(StringComparer.Ordinal);
+
+            if (reportedControls.Add(ifaceMeta))
+            {
+               diagBuilder.Add(
+                  UnsupportedStreamControlRule.Id,
+                  sh.Location?.ToLocation(),
+                  sh.QueryDisplayName,
+                  FormatControlDisplayName(ifaceMeta, isAttribute: false));
+            }
+         }
+
+         if (reportedControls is null)
+         {
+            validStreamHandlers.Add(sh with { Location = null });
+         }
       }
 
       validStreamHandlers.Sort(static (a, b) => string.CompareOrdinal(a.QueryTypeGlobalName, b.QueryTypeGlobalName));
@@ -721,16 +774,22 @@ public sealed partial class PipelineGenerator
          stageLifetime));
    }
 
-   private static AuthMetadataSpec ExtractStreamAuthMetadata(ITypeSymbol queryType)
+   private static AuthMetadataSpec ExtractStreamQueryMetadata(
+      ITypeSymbol queryType,
+      out string[] queryAttributeMetadataNames,
+      out string[] queryInterfaceMetadataNames)
    {
       if (queryType is not INamedTypeSymbol named)
       {
+         queryAttributeMetadataNames = [];
+         queryInterfaceMetadataNames = [];
          return new AuthMetadataSpec(false, [], []);
       }
 
       var allowAnonymous = false;
       var auth = new AuthMetadataSpec(false, [], []);
       var attrs = named.GetAttributes();
+      var attrList = new List<string>(attrs.Length);
 
       for (var i = 0; i < attrs.Length; i++)
       {
@@ -742,6 +801,7 @@ public sealed partial class PipelineGenerator
          }
 
          var meta = GetMetadataName(a.AttributeClass);
+         attrList.Add(meta);
 
          if (string.Equals(meta, AllowAnonymousAttributeMetadata, StringComparison.Ordinal))
          {
@@ -753,7 +813,90 @@ public sealed partial class PipelineGenerator
          }
       }
 
+      var allIfaces = named.AllInterfaces;
+      var ifaceList = new List<string>(allIfaces.Length);
+
+      for (var i = 0; i < allIfaces.Length; i++)
+      {
+         ifaceList.Add(GetMetadataName(allIfaces[i]));
+      }
+
+      queryAttributeMetadataNames = attrList.ToArray();
+      queryInterfaceMetadataNames = ifaceList.ToArray();
       return allowAnonymous ? new AuthMetadataSpec(false, [], []) : auth;
+   }
+
+   private static bool IsUnsupportedStreamAttribute(string attrMeta, List<StageSpec> sortedStages)
+   {
+      if (string.Equals(attrMeta, AuthorizeAttributeMetadata, StringComparison.Ordinal)
+         || string.Equals(attrMeta, AllowAnonymousAttributeMetadata, StringComparison.Ordinal))
+      {
+         return false;
+      }
+
+      for (var i = 0; i < UnsupportedStreamAttributeMetadataNames.Length; i++)
+      {
+         if (string.Equals(attrMeta, UnsupportedStreamAttributeMetadataNames[i], StringComparison.Ordinal))
+         {
+            return true;
+         }
+      }
+
+      for (var i = 0; i < sortedStages.Count; i++)
+      {
+         var reqAttr = sortedStages[i].RequiredAttributeMetadataName;
+
+         if (reqAttr is not null && string.Equals(attrMeta, reqAttr, StringComparison.Ordinal))
+         {
+            return true;
+         }
+      }
+
+      return false;
+   }
+
+   private static bool IsUnsupportedStreamInterface(string ifaceMeta, List<StageSpec> sortedStages)
+   {
+      if (string.Equals(ifaceMeta, ValidatableInterfaceMetadata, StringComparison.Ordinal))
+      {
+         return true;
+      }
+
+      for (var i = 0; i < sortedStages.Count; i++)
+      {
+         var reqIface = sortedStages[i].RequiredInterfaceMetadataName;
+
+         if (reqIface is not null && string.Equals(ifaceMeta, reqIface, StringComparison.Ordinal))
+         {
+            return true;
+         }
+      }
+
+      return false;
+   }
+
+   private static string FormatControlDisplayName(string metadataName, bool isAttribute)
+   {
+      var lastDot = metadataName.LastIndexOf('.');
+      var shortName = lastDot >= 0 ? metadataName.Substring(lastDot + 1) : metadataName;
+      var backtick = shortName.IndexOf('`');
+
+      if (backtick >= 0)
+      {
+         shortName = shortName.Substring(0, backtick);
+      }
+
+      if (isAttribute)
+      {
+         if (shortName.Length > 9 && shortName.EndsWith("Attribute", StringComparison.Ordinal))
+         {
+            shortName = shortName.Substring(0, shortName.Length - 9);
+         }
+
+         return "[" + shortName + "]";
+      }
+
+      return shortName;
    }
 
    private static HandlerLifetimeKind ExtractHandlerLifetime(INamedTypeSymbol symbol)

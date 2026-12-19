@@ -387,7 +387,7 @@ internal sealed class PipelineAspNetEndpointRenderer(
          }
 
          writer.WriteLine("var stream = pipeline.StreamAsync(request, ctx, ct);");
-         writer.WriteLineInterpolated($"await http.WriteServerSentEventsAsync(stream, {itemJsonVar}, \"{eventLit}\", ct).ConfigureAwait(false);");
+         writer.WriteLineInterpolated($"await http.WriteServerSentEventsAsync(stream, {itemJsonVar}, \"{eventLit}\", ctx, \"{PipelineGenerator.EscapeString(streamHandler.QueryDisplayName)}\", ct).ConfigureAwait(false);");
          writer.CloseBody();
          writer.WriteLine("finally");
          writer.OpenBody();
@@ -414,7 +414,7 @@ internal sealed class PipelineAspNetEndpointRenderer(
          }
 
          writer.WriteLine("var stream = pipeline.StreamAsync(request, lease.Transport, ct);");
-         writer.WriteLineInterpolated($"await http.WriteServerSentEventsAsync(stream, {itemJsonVar}, \"{eventLit}\", ct).ConfigureAwait(false);");
+         writer.WriteLineInterpolated($"await http.WriteServerSentEventsAsync(stream, {itemJsonVar}, \"{eventLit}\", null, \"{PipelineGenerator.EscapeString(streamHandler.QueryDisplayName)}\", ct).ConfigureAwait(false);");
       }
 
       writer.DownIndent();

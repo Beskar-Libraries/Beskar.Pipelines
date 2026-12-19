@@ -114,6 +114,7 @@ public sealed class AspNetTransportAndBindingTests
       var sseText = Encoding.UTF8.GetString(sseStream.ToArray());
 
       await Assert.That(httpSse.Response.ContentType).IsEqualTo("text/event-stream; charset=utf-8");
+      await Assert.That(httpSse.Response.Headers.CacheControl.ToString()).IsEqualTo("no-cache, no-store");
       await Assert.That(sseText).IsEqualTo("event: tick\ndata: 10\n\nevent: tick\ndata: 20\n\n");
    }
 

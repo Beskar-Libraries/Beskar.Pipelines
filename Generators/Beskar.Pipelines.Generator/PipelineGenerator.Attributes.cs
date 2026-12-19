@@ -16,6 +16,7 @@ public sealed partial class PipelineGenerator
    private const string FailureFactoryInterfaceMetadata = "Beskar.Pipelines.Contracts.Interfaces.IPipelineFailureFactory`1";
    private const string ResultInspectableInterfaceMetadata = "Beskar.Pipelines.Contracts.Interfaces.IPipelineResultInspectable";
    private const string CacheKeyableInterfaceMetadata = "Beskar.Pipelines.Contracts.Interfaces.ICacheKeyable";
+   private const string ValidatableInterfaceMetadata = "Beskar.Pipelines.Contracts.Interfaces.IValidatable";
 
    private const string AuthorizeAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.AuthorizeAttribute";
    private const string AllowAnonymousAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.AllowAnonymousAttribute";
@@ -37,11 +38,28 @@ public sealed partial class PipelineGenerator
    private const string ConcurrencyLimitAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.ConcurrencyLimitAttribute";
    private const string CacheResponseAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.CacheResponseAttribute";
    private const string RetryAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineRetryAttribute";
+   private const string FeatureGateAttributeMetadata = "Beskar.Pipelines.FeatureFlags.Attributes.FeatureGateAttribute";
+   private const string AuditedAttributeMetadata = "Beskar.Pipelines.Audit.Attributes.AuditedAttribute";
    private const string DistributedEventAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.DistributedEventAttribute";
    private const string PipelineStageAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineStageAttribute";
    private const string PipelineHandlerAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineHandlerAttribute";
    private const string PipelineModuleAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineModuleAttribute";
    private const string ExportPipelineStageAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.ExportPipelineStageAttribute";
+
+   private static readonly string[] UnsupportedStreamAttributeMetadataNames =
+   [
+      RateLimitAttributeMetadata,
+      ConcurrencyLimitAttributeMetadata,
+      TimeoutAttributeMetadata,
+      RetryAttributeMetadata,
+      CacheResponseAttributeMetadata,
+      IdempotentAttributeMetadata,
+      FeatureGateAttributeMetadata,
+      AuditedAttributeMetadata,
+      PipelineAttributeMetadata,
+      SkipPipelineStageAttributeMetadata,
+      RawPipelineAttributeMetadata
+   ];
 
    private static readonly string[] KnownStageMetadataNames =
    [

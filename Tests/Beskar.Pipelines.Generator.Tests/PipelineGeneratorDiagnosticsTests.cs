@@ -261,4 +261,90 @@ public sealed class PipelineGeneratorDiagnosticsTests
       await Assert.That(dispatchCode.Contains("new(\"global::Orders.CreateCommand\"", StringComparison.Ordinal)).IsTrue();
       await Assert.That(dispatchCode.Contains("new(\"global::Billing.CreateCommand\"", StringComparison.Ordinal)).IsTrue();
    }
+
+   [Test]
+   public async Task UnsupportedSecurityAndPolicyControlsOnStreamQueryEmitBP0006()
+   {
+      const string source = """
+         using System;
+         using System.Collections.Generic;
+         using System.Threading;
+         using System.Threading.Tasks;
+         using Beskar.Pipelines.Audit.Attributes;
+         using Beskar.Pipelines.Contracts.Attributes;
+         using Beskar.Pipelines.Contracts.Interfaces;
+         using Beskar.Pipelines.Contracts.Models;
+         using Beskar.Pipelines.FeatureFlags.Attributes;
+
+         namespace Sample;
+
+         [AttributeUsage(AttributeTargets.Class)]
+         public sealed class CustomGuardAttribute : Attribute;
+
+         [PipelineStage(360, RequiresAttribute = typeof(CustomGuardAttribute))]
+         public sealed class CustomGuardStage<TReq, TRes> : IPipelineStage<TReq, TRes>
+         {
+            public ValueTask<TRes> ExecuteAsync<TNext>(TReq request, PipelineContext context, TNext next, CancellationToken ct)
+               where TNext : struct, IPipelineNext<TReq, TRes>
+               => next.InvokeAsync(request, context, ct);
+         }
+
+         [Authorize]
+         [RateLimit("stream", 10, 60)]
+         [ConcurrencyLimit("stream-c", 2)]
+         [PipelineTimeout(5000)]
+         [PipelineRetry(2)]
+         [CacheResponse(60)]
+         [Idempotent(60)]
+         [FeatureGate("beta")]
+         [Audited("stream.audit")]
+         [CustomGuard]
+         public sealed record OverDecoratedStream : IStreamQuery<int>, IValidatable
+         {
+            public bool TryValidate(out PipelineError error)
+            {
+               error = default;
+               return true;
+            }
+         }
+
+         public sealed class OverDecoratedStreamHandler : IStreamQueryHandler<OverDecoratedStream, int>
+         {
+            public async IAsyncEnumerable<int> HandleAsync(OverDecoratedStream q, PipelineContext c, CancellationToken ct)
+            {
+               yield return 1;
+               await Task.CompletedTask;
+            }
+         }
+
+         [Authorize]
+         [HttpEndpoint("GET", "/streams/valid")]
+         public sealed record ValidAuthorizedStream : IStreamQuery<int>;
+
+         public sealed class ValidAuthorizedStreamHandler : IStreamQueryHandler<ValidAuthorizedStream, int>
+         {
+            public async IAsyncEnumerable<int> HandleAsync(ValidAuthorizedStream q, PipelineContext c, CancellationToken ct)
+            {
+               yield return 1;
+               await Task.CompletedTask;
+            }
+         }
+         """;
+
+      var (_, result) = GeneratorTestHarness.Run(GeneratorTestHarness.CreateCompilation(source));
+      var bp0006 = result.Diagnostics.Where(static d => d.Id == "BP0006").ToList();
+
+      await Assert.That(bp0006.Count).IsEqualTo(10);
+      await Assert.That(bp0006.Any(static d => d.GetMessage().Contains("[RateLimit]", StringComparison.Ordinal))).IsTrue();
+      await Assert.That(bp0006.Any(static d => d.GetMessage().Contains("[ConcurrencyLimit]", StringComparison.Ordinal))).IsTrue();
+      await Assert.That(bp0006.Any(static d => d.GetMessage().Contains("[PipelineTimeout]", StringComparison.Ordinal))).IsTrue();
+      await Assert.That(bp0006.Any(static d => d.GetMessage().Contains("[PipelineRetry]", StringComparison.Ordinal))).IsTrue();
+      await Assert.That(bp0006.Any(static d => d.GetMessage().Contains("[CacheResponse]", StringComparison.Ordinal))).IsTrue();
+      await Assert.That(bp0006.Any(static d => d.GetMessage().Contains("[Idempotent]", StringComparison.Ordinal))).IsTrue();
+      await Assert.That(bp0006.Any(static d => d.GetMessage().Contains("[FeatureGate]", StringComparison.Ordinal))).IsTrue();
+      await Assert.That(bp0006.Any(static d => d.GetMessage().Contains("[Audited]", StringComparison.Ordinal))).IsTrue();
+      await Assert.That(bp0006.Any(static d => d.GetMessage().Contains("[CustomGuard]", StringComparison.Ordinal))).IsTrue();
+      await Assert.That(bp0006.Any(static d => d.GetMessage().Contains("IValidatable", StringComparison.Ordinal))).IsTrue();
+      await Assert.That(bp0006.Any(static d => d.GetMessage().Contains("ValidAuthorizedStream", StringComparison.Ordinal))).IsFalse();
+   }
 }

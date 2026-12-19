@@ -189,6 +189,68 @@ public sealed class AspNetSecurityAndEdgeCaseTests
    }
 
    [Test]
+   public async Task SseSetsNoStoreAndShieldsPreStreamAndMidStreamExceptions()
+   {
+      var observer = new RecordingExceptionObserver();
+      var services = new ServiceCollection();
+      services.AddBeskarPipelines().UseExceptionObserver(observer);
+      await using var provider = services.BuildServiceProvider();
+
+      var preFailHttp = new DefaultHttpContext { RequestServices = provider };
+      var preFailBody = new MemoryStream();
+      preFailHttp.Response.Body = preFailBody;
+
+      await preFailHttp.WriteServerSentEventsAsync(
+         ThrowBeforeFirstItem(),
+         AspNetJsonContext.Default.Int32,
+         "tick",
+         pipelineContext: null,
+         requestName: "PreFailStream");
+
+      var preFailJson = Encoding.UTF8.GetString(preFailBody.ToArray());
+
+      await Assert.That(preFailHttp.Response.StatusCode).IsEqualTo(500);
+      await Assert.That(preFailHttp.Response.ContentType).IsEqualTo("application/json; charset=utf-8");
+      await Assert.That(preFailHttp.Response.Headers.CacheControl.ToString()).IsEqualTo("no-cache, no-store");
+      await Assert.That(preFailJson.Contains("pipeline.unexpected", StringComparison.Ordinal)).IsTrue();
+      await Assert.That(preFailJson.Contains("secret-db-connection", StringComparison.Ordinal)).IsFalse();
+      await Assert.That(observer.Recorded.Count).IsEqualTo(1);
+      await Assert.That(observer.Recorded[0].RequestName).IsEqualTo("PreFailStream");
+
+      var authFailHttp = new DefaultHttpContext { RequestServices = provider };
+      var authFailBody = new MemoryStream();
+      authFailHttp.Response.Body = authFailBody;
+
+      await authFailHttp.WriteServerSentEventsAsync(
+         ThrowUnauthorizedBeforeFirstItem(),
+         AspNetJsonContext.Default.Int32,
+         "tick");
+
+      var authFailJson = Encoding.UTF8.GetString(authFailBody.ToArray());
+
+      await Assert.That(authFailHttp.Response.StatusCode).IsEqualTo(401);
+      await Assert.That(authFailJson.Contains("auth.unauthorized", StringComparison.Ordinal)).IsTrue();
+
+      var midFailHttp = new DefaultHttpContext { RequestServices = provider };
+      var midFailBody = new MemoryStream();
+      midFailHttp.Response.Body = midFailBody;
+
+      await midFailHttp.WriteServerSentEventsAsync(
+         ThrowAfterFirstItem(),
+         AspNetJsonContext.Default.Int32,
+         "tick",
+         pipelineContext: null,
+         requestName: "MidFailStream");
+
+      var midFailText = Encoding.UTF8.GetString(midFailBody.ToArray());
+
+      await Assert.That(midFailText).IsEqualTo("event: tick\ndata: 1\n\n");
+      await Assert.That(midFailText.Contains("mid-stream-secret", StringComparison.Ordinal)).IsFalse();
+      await Assert.That(observer.Recorded.Count).IsEqualTo(2);
+      await Assert.That(observer.Recorded[1].RequestName).IsEqualTo("MidFailStream");
+   }
+
+   [Test]
    public async Task StartedResponseNoOpsHeadersCookiesAndErrorWritesWithoutThrowing()
    {
       var features = new FeatureCollection();
@@ -349,5 +411,30 @@ public sealed class AspNetSecurityAndEdgeCaseTests
          yield return ++i;
          await Task.Yield();
       }
+   }
+
+   private static async IAsyncEnumerable<int> ThrowBeforeFirstItem()
+   {
+      await Task.Yield();
+      throw new InvalidOperationException("secret-db-connection");
+#pragma warning disable CS0162
+      yield break;
+#pragma warning restore CS0162
+   }
+
+   private static async IAsyncEnumerable<int> ThrowUnauthorizedBeforeFirstItem()
+   {
+      await Task.Yield();
+      throw new PipelineAuthorizationException(PipelineError.Unauthorized("auth.unauthorized", "Unauthorized."));
+#pragma warning disable CS0162
+      yield break;
+#pragma warning restore CS0162
+   }
+
+   private static async IAsyncEnumerable<int> ThrowAfterFirstItem()
+   {
+      yield return 1;
+      await Task.Yield();
+      throw new InvalidOperationException("mid-stream-secret");
    }
 }

@@ -1,6 +1,6 @@
 # Pipeline Model & Source Generator
 
-`Beskar.Pipelines` compiles every handler's stage chain into a sealed struct-continuation executor (`__Exec_N`) at build time — zero runtime reflection, zero delegate chains, and zero overhead for stages a request does not opt into.
+`Beskar.Pipelines` compiles every handler's stage chain into a sealed struct-continuation executor (`__Exec_N`) at build time - zero runtime reflection, zero delegate chains, and zero overhead for stages a request does not opt into.
 
 ## Request & Handler Contracts
 
@@ -16,7 +16,7 @@ Mark stateless handlers with `[PipelineHandler(ServiceLifetime.Singleton)]` to i
 ## Named, Raw & Custom Pipelines
 
 * `[Pipeline("admin")]` assigns a request to a named pipeline (default `"default"`). Stages restrict scope via `[PipelineStage(order, Pipelines = ["admin"])]` or `ExcludedPipelines = ["public"]`.
-* `[RawPipeline]` strips all default global stages (`Metrics`, `Correlation`, `Language`, `ExceptionHandling`) while still honoring explicitly opted-in attributes/interfaces — useful for ultra-low-latency probes (`~41 ns / 0 B`).
+* `[RawPipeline]` strips all default global stages (`Metrics`, `Correlation`, `Language`, `ExceptionHandling`) while still honoring explicitly opted-in attributes/interfaces - useful for ultra-low-latency probes (`~41 ns / 0 B`).
 * `[SkipPipelineStage(typeof(RateLimitStage<,>))]` excludes a single stage for one request at compile time.
 
 ## Custom Stages & Lifetimes
@@ -129,3 +129,5 @@ app.MapBillingModulePipelineEndpoints(BillingJsonContext.Default);
 | `BP0002` | `[PipelineStage]` applied to a type that is abstract, wrong arity, or does not implement `IPipelineStage<,>`. |
 | `BP0003` | Handler class is abstract or open-generic. |
 | `BP0004` | Request opts into a stage whose response constraint (e.g. `IPipelineFailureFactory<T>`) is not satisfied by `TResponse`. |
+| `BP0005` | Cached non-record stateful request lacks `ICacheKeyable` or `override ToString()`, risking cross-request cache collisions. |
+| `BP0006` | `IStreamQuery<T>` declares an unsupported pipeline control (such as `[RateLimit]`, `[ConcurrencyLimit]`, `[Audited]`, `[FeatureGate]`, or `IValidatable`); only `[Authorize]`, `[AllowAnonymous]`, and `[HttpEndpoint]` apply to streams. |

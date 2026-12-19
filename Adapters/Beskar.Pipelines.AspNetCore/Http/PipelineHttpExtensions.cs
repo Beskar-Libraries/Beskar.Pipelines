@@ -5,8 +5,11 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Beskar.Pipelines.AspNetCore.Transport;
 using Beskar.Pipelines.Contracts.Enums;
+using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
+using Beskar.Pipelines.Observability;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Beskar.Pipelines.AspNetCore.Http;
 
@@ -116,10 +119,20 @@ public static class PipelineHttpExtensions
       }
 
       /// <summary>Streams an <see cref="IAsyncEnumerable{T}"/> directly over <c>Response.BodyWriter</c> as reflection-free Server-Sent Events (<c>text/event-stream</c>).</summary>
-      public async Task WriteServerSentEventsAsync<T>(
+      public Task WriteServerSentEventsAsync<T>(
          IAsyncEnumerable<T> stream,
          JsonTypeInfo<T> jsonTypeInfo,
          string eventName = "message",
+         CancellationToken ct = default)
+         => http.WriteServerSentEventsAsync(stream, jsonTypeInfo, eventName, pipelineContext: null, requestName: null, ct);
+
+      /// <summary>Streams an <see cref="IAsyncEnumerable{T}"/> directly over <c>Response.BodyWriter</c> as reflection-free Server-Sent Events (<c>text/event-stream</c>) with structured fault shielding and exception observation.</summary>
+      public async Task WriteServerSentEventsAsync<T>(
+         IAsyncEnumerable<T> stream,
+         JsonTypeInfo<T> jsonTypeInfo,
+         string eventName,
+         PipelineContext? pipelineContext,
+         string? requestName,
          CancellationToken ct = default)
       {
          ArgumentNullException.ThrowIfNull(http);
@@ -135,30 +148,86 @@ public static class PipelineHttpExtensions
 
          http.Response.StatusCode = StatusCodes.Status200OK;
          http.Response.ContentType = "text/event-stream; charset=utf-8";
-         http.Response.Headers.CacheControl = "no-cache";
+         http.Response.Headers.CacheControl = "no-cache, no-store";
 
          var eventNameBytes = Encoding.UTF8.GetBytes(normalizedEventName);
          var writer = http.Response.BodyWriter;
          using var jsonWriter = new Utf8JsonWriter(writer);
+         var wroteAnyFrame = false;
 
-         await foreach (var item in stream.WithCancellation(ct).ConfigureAwait(false))
+         try
          {
-            writer.Write(SseEventPrefix);
-            writer.Write(eventNameBytes);
-            writer.Write(SseDataPrefix);
-
-            jsonWriter.Reset(writer);
-            JsonSerializer.Serialize(jsonWriter, item, jsonTypeInfo);
-            jsonWriter.Flush();
-
-            writer.Write(SseTerminator);
-
-            var flush = await writer.FlushAsync(ct).ConfigureAwait(false);
-
-            if (flush.IsCompleted || flush.IsCanceled)
+            await foreach (var item in stream.WithCancellation(ct).ConfigureAwait(false))
             {
-               break;
+               wroteAnyFrame = true;
+
+               writer.Write(SseEventPrefix);
+               writer.Write(eventNameBytes);
+               writer.Write(SseDataPrefix);
+
+               jsonWriter.Reset(writer);
+               JsonSerializer.Serialize(jsonWriter, item, jsonTypeInfo);
+               jsonWriter.Flush();
+
+               writer.Write(SseTerminator);
+
+               var flush = await writer.FlushAsync(ct).ConfigureAwait(false);
+
+               if (flush.IsCompleted || flush.IsCanceled)
+               {
+                  break;
+               }
             }
+         }
+         catch (OperationCanceledException) when (ct.IsCancellationRequested)
+         {
+            throw;
+         }
+         catch (PipelineAuthorizationException authEx)
+         {
+            if (!wroteAnyFrame && !http.Response.HasStarted)
+            {
+               await http.WritePipelineErrorAsync(authEx.Error, ct).ConfigureAwait(false);
+               return;
+            }
+
+            http.Abort();
+         }
+         catch (Exception ex)
+         {
+            var services = http.RequestServices;
+            services?.GetService<PipelineMetrics>()?.RecordUnhandledException();
+
+            var observer = services?.GetService<IPipelineExceptionObserver>();
+
+            if (observer is not null)
+            {
+               var ctx = pipelineContext;
+
+               if (ctx is null)
+               {
+                  ctx = new PipelineContext();
+                  ctx.Initialize(http.ToPipelineTransport(), 0);
+                  ctx.RequestName = requestName ?? normalizedEventName;
+                  ctx.RequestServices = services;
+               }
+
+               observer.OnException(ex, requestName ?? ctx.RequestName, ctx);
+            }
+
+            if (!wroteAnyFrame && !http.Response.HasStarted)
+            {
+               var localizer = services?.GetService<IPipelineLocalizer>();
+               var language = pipelineContext?.Language ?? "en";
+               var message = localizer is not null
+                  ? localizer.GetString(language, "unexpected")
+                  : "An unexpected error occurred.";
+
+               await http.WritePipelineErrorAsync(PipelineError.Unexpected("pipeline.unexpected", message), ct).ConfigureAwait(false);
+               return;
+            }
+
+            http.Abort();
          }
       }
    }

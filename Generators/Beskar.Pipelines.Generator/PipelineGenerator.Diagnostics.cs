@@ -46,12 +46,21 @@ public sealed partial class PipelineGenerator
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true);
 
+   private static readonly DiagnosticDescriptor UnsupportedStreamControlRule = new(
+      id: "BP0006",
+      title: "Unsupported pipeline control on IStreamQuery",
+      messageFormat: "Stream query '{0}' declares '{1}', which is not enforced on IStreamQuery<T> streams. Only [Authorize], [AllowAnonymous], and [HttpEndpoint] are applied to stream queries.",
+      category: DiagnosticCategory,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true);
+
    private static readonly Dictionary<string, DiagnosticDescriptor> DiagnosticDescriptors = new(StringComparer.Ordinal)
    {
       [DuplicateHandlerRule.Id] = DuplicateHandlerRule,
       [InvalidStageDeclarationRule.Id] = InvalidStageDeclarationRule,
       [InvalidHandlerDeclarationRule.Id] = InvalidHandlerDeclarationRule,
       [MissingResponseContractRule.Id] = MissingResponseContractRule,
-      [UnsafeResponseCacheKeyRule.Id] = UnsafeResponseCacheKeyRule
+      [UnsafeResponseCacheKeyRule.Id] = UnsafeResponseCacheKeyRule,
+      [UnsupportedStreamControlRule.Id] = UnsupportedStreamControlRule
    };
 }
