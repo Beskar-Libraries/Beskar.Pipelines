@@ -1,0 +1,303 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Json;
+using System.Runtime.CompilerServices;
+using System.Text;
+using Beskar.Pipelines.AspNetCore.Http;
+using Beskar.Pipelines.AspNetCore.Tests.Fixtures;
+using Beskar.Pipelines.AspNetCore.Transport;
+using Beskar.Pipelines.Contracts.Interfaces;
+using Beskar.Pipelines.Contracts.Models;
+using Beskar.Pipelines.DependencyInjection;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
+
+namespace Beskar.Pipelines.AspNetCore.Tests.Suites;
+
+public sealed class AspNetSecurityAndEdgeCaseTests
+{
+   [Test]
+   public async Task PostEndpointHandlesMixedBindingMalformedEmptyNullJsonAndValidationErrors()
+   {
+      var (app, address) = await StartTestServerAsync();
+
+      try
+      {
+         using var client = new HttpClient { BaseAddress = new Uri(address) };
+
+         using var validReq = new HttpRequestMessage(HttpMethod.Post, "/orders/t-99?priority=high")
+         {
+            Content = new StringContent("""{"sku":"BESKAR-1","amount":42.5}""", Encoding.UTF8, "application/json")
+         };
+         validReq.Headers.TryAddWithoutValidation("X-Client", "web");
+         validReq.Headers.TryAddWithoutValidation("Cookie", "pref=compact");
+
+         var validResp = await client.SendAsync(validReq);
+         var validBody = await validResp.Content.ReadFromJsonAsync(AspNetJsonContext.Default.MixedPostOrderResponse);
+
+         await Assert.That(validResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+         await Assert.That(validBody).IsNotNull();
+         await Assert.That(validBody!.Tenant).IsEqualTo("t-99");
+         await Assert.That(validBody.Priority).IsEqualTo(TestPriority.High);
+         await Assert.That(validBody.Client).IsEqualTo("web");
+         await Assert.That(validBody.Preference).IsEqualTo("compact");
+         await Assert.That(validBody.Sku).IsEqualTo("BESKAR-1");
+         await Assert.That(validBody.Amount).IsEqualTo(42.5m);
+
+         using var optionalOmittedReq = new HttpRequestMessage(HttpMethod.Post, "/orders/t-1?priority=Low")
+         {
+            Content = new StringContent("""{"sku":"PLAIN","amount":10}""", Encoding.UTF8, "application/json")
+         };
+         var optionalResp = await client.SendAsync(optionalOmittedReq);
+         var optionalBody = await optionalResp.Content.ReadFromJsonAsync(AspNetJsonContext.Default.MixedPostOrderResponse);
+
+         await Assert.That(optionalResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+         await Assert.That(optionalBody!.Client).IsNull();
+         await Assert.That(optionalBody.Preference).IsNull();
+
+         var malformedResp = await client.PostAsync(
+            "/orders/t-1?priority=High",
+            new StringContent("{invalid-json", Encoding.UTF8, "application/json"));
+         await Assert.That(malformedResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+         await Assert.That((await malformedResp.Content.ReadAsStringAsync()).Contains("http.invalid_json", StringComparison.Ordinal)).IsTrue();
+
+         var emptyResp = await client.PostAsync(
+            "/orders/t-1?priority=High",
+            new StringContent("", Encoding.UTF8, "application/json"));
+         await Assert.That(emptyResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+
+         var nullJsonResp = await client.PostAsync(
+            "/orders/t-1?priority=High",
+            new StringContent("null", Encoding.UTF8, "application/json"));
+         await Assert.That(nullJsonResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+         await Assert.That((await nullJsonResp.Content.ReadAsStringAsync()).Contains("http.body_required", StringComparison.Ordinal)).IsTrue();
+
+         var missingQueryResp = await client.PostAsync(
+            "/orders/t-1",
+            new StringContent("""{"sku":"X","amount":1}""", Encoding.UTF8, "application/json"));
+         await Assert.That(missingQueryResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+
+         var undefinedEnumResp = await client.PostAsync(
+            "/orders/t-1?priority=999",
+            new StringContent("""{"sku":"X","amount":1}""", Encoding.UTF8, "application/json"));
+         await Assert.That(undefinedEnumResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+
+         var validationResp = await client.PostAsync(
+            "/orders/t-1?priority=Low",
+            new StringContent("""{"sku":"X","amount":-5}""", Encoding.UTF8, "application/json"));
+         await Assert.That(validationResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+         await Assert.That((await validationResp.Content.ReadAsStringAsync()).Contains("order.amount_invalid", StringComparison.Ordinal)).IsTrue();
+
+         using var oversizedCorrReq = new HttpRequestMessage(HttpMethod.Post, "/orders/t-1?priority=Low")
+         {
+            Content = new StringContent("""{"sku":"SAFE","amount":5}""", Encoding.UTF8, "application/json")
+         };
+         oversizedCorrReq.Headers.TryAddWithoutValidation("X-Correlation-Id", new string('z', 200));
+
+         var corrResp = await client.SendAsync(oversizedCorrReq);
+         var corrHeader = corrResp.Headers.GetValues("X-Correlation-Id").First();
+
+         await Assert.That(corrResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+         await Assert.That(corrHeader.Length).IsEqualTo(16);
+      }
+      finally
+      {
+         await app.StopAsync();
+         await app.DisposeAsync();
+      }
+   }
+
+   [Test]
+   public async Task PipeUploadAndDownloadHandleAuthShortCircuitNotFoundAndPostStartFailure()
+   {
+      var (app, address) = await StartTestServerAsync();
+
+      try
+      {
+         using var client = new HttpClient { BaseAddress = new Uri(address) };
+         var auth = app.Services.GetRequiredService<ITokenAuthenticator>();
+         var token = auth.IssueToken(new PipelinePrincipal("u-blob", "Blob", "t1", ["admin"], [], DateTimeOffset.UtcNow.AddHours(1)));
+
+         var payload = new byte[4096];
+         Array.Fill(payload, (byte)0xAB);
+
+         var unauthResp = await client.PutAsync("/blobs/a.bin", new ByteArrayContent(payload));
+         await Assert.That(unauthResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+         using var authPut = new HttpRequestMessage(HttpMethod.Put, "/blobs/a.bin")
+         {
+            Content = new ByteArrayContent(payload)
+         };
+         authPut.Headers.TryAddWithoutValidation("Authorization", $"Bearer {token}");
+
+         var okPut = await client.SendAsync(authPut);
+         var uploadedLength = await okPut.Content.ReadFromJsonAsync(AspNetJsonContext.Default.Int64);
+
+         await Assert.That(okPut.StatusCode).IsEqualTo(HttpStatusCode.OK);
+         await Assert.That(uploadedLength).IsEqualTo(4096L);
+
+         var notFoundResp = await client.GetAsync("/blobs/missing");
+         await Assert.That(notFoundResp.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+         await Assert.That((await notFoundResp.Content.ReadAsStringAsync()).Contains("blob.not_found", StringComparison.Ordinal)).IsTrue();
+
+         var downloadResp = await client.GetAsync("/blobs/report");
+         await Assert.That(downloadResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+         await Assert.That(downloadResp.Content.Headers.ContentType?.MediaType).IsEqualTo("application/octet-stream");
+         await Assert.That(await downloadResp.Content.ReadAsStringAsync()).IsEqualTo("BLOB:report");
+
+         var midFailResp = await client.GetAsync("/blobs/mid-fail");
+         await Assert.That(midFailResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+         await Assert.That(await midFailResp.Content.ReadAsStringAsync()).IsEqualTo("PARTIAL");
+      }
+      finally
+      {
+         await app.StopAsync();
+         await app.DisposeAsync();
+      }
+   }
+
+   [Test]
+   public async Task SseRejectsNewlineInjectionAndExitsCleanlyOnClientCancellation()
+   {
+      var http = new DefaultHttpContext();
+      http.Response.Body = new MemoryStream();
+
+      await Assert.That(async () =>
+         await http.WriteServerSentEventsAsync(YieldForever(), AspNetJsonContext.Default.Int32, "bad\ndata: forged"))
+         .Throws<ArgumentException>();
+
+      await Assert.That(async () =>
+         await http.WriteServerSentEventsAsync(YieldForever(), AspNetJsonContext.Default.Int32, "bad\revent"))
+         .Throws<ArgumentException>();
+
+      using var cts = new CancellationTokenSource();
+      cts.Cancel();
+
+      var cancelHttp = new DefaultHttpContext();
+      cancelHttp.Response.Body = new MemoryStream();
+
+      await Assert.That(async () =>
+         await cancelHttp.WriteServerSentEventsAsync(YieldForever(), AspNetJsonContext.Default.Int32, "tick", cts.Token))
+         .Throws<OperationCanceledException>();
+   }
+
+   [Test]
+   public async Task StartedResponseNoOpsHeadersCookiesAndErrorWritesWithoutThrowing()
+   {
+      var features = new FeatureCollection();
+      features.Set<IHttpRequestFeature>(new HttpRequestFeature());
+      features.Set<IHttpResponseFeature>(new StartedHttpResponseFeature());
+
+      var http = new DefaultHttpContext(features);
+      var transport = http.ToPipelineTransport();
+
+      transport.SetResponseMetadata("X-Late", "ignored");
+      transport.SetContentType("text/plain");
+      transport.SetCookie("late", "val");
+      transport.DeleteCookie("late");
+
+      await http.WritePipelineErrorAsync(PipelineError.Conflict("late.err", "Late"));
+      await http.WritePipelineResultAsync(PipelineResult<int>.Ok(1), AspNetJsonContext.Default.Int32);
+      await http.WritePipelineUnitResultAsync(PipelineUnit.Ok);
+
+      await Assert.That(http.Response.Headers.ContainsKey("X-Late")).IsFalse();
+      await Assert.That(http.Response.Headers.SetCookie.Count).IsEqualTo(0);
+   }
+
+   [Test]
+   public async Task AspNetTransportPoolHandles64WayConcurrencyWithoutCrossTalk()
+   {
+      var pool = new AspNetTransportPool(maxSize: 8);
+
+      await Parallel.ForEachAsync(Enumerable.Range(0, 64), async (i, _) =>
+      {
+         await Task.Yield();
+         var http = new DefaultHttpContext();
+         var expected = string.Create(CultureInfo.InvariantCulture, $"hdr-{i}");
+         http.Request.Headers["X-Id"] = expected;
+
+         using var lease = pool.Rent(http);
+
+         if (!lease.Transport.TryGetMetadata("X-Id", out var actual) || actual != expected)
+         {
+            throw new InvalidOperationException($"Pool bleed detected for {i}: got '{actual}'");
+         }
+
+         lease.Transport.SetResponseMetadata("X-Echo", expected);
+
+         if (http.Response.Headers["X-Echo"].ToString() != expected)
+         {
+            throw new InvalidOperationException($"Response header mismatch for {i}");
+         }
+      });
+   }
+
+   [Test]
+   public async Task BindingHelperHandlesEdgeScalarsMultiHeadersAndUnregisteredJsonTypeInfo()
+   {
+      var http = new DefaultHttpContext();
+      http.Request.RouteValues["id"] = 42;
+      http.Request.QueryString = new QueryString("?q=hello");
+      http.Request.Headers["X-Multi"] = new StringValues(["a", "b"]);
+      http.Request.Headers.Cookie = "c1=v1";
+
+      await Assert.That(PipelineHttpBindingHelper.TryGetRouteString(http, "id", out var r) && r == "42").IsTrue();
+      await Assert.That(PipelineHttpBindingHelper.TryGetRouteString(http, "missing", out _)).IsFalse();
+      await Assert.That(PipelineHttpBindingHelper.TryGetQueryString(http, "q", out var q) && q == "hello").IsTrue();
+      await Assert.That(PipelineHttpBindingHelper.TryGetHeaderString(http, "X-Multi", out var h) && h == "a,b").IsTrue();
+      await Assert.That(PipelineHttpBindingHelper.TryGetCookieString(http, "c1", out var c) && c == "v1").IsTrue();
+
+      await Assert.That(PipelineHttpBindingHelper.TryParseInt32("-99", out var neg) && neg == -99).IsTrue();
+      await Assert.That(PipelineHttpBindingHelper.TryParseInt64("-9999999999", out var negL) && negL == -9999999999L).IsTrue();
+      await Assert.That(PipelineHttpBindingHelper.TryParseDecimal("-12.34", out var dec) && dec == -12.34m).IsTrue();
+      await Assert.That(PipelineHttpBindingHelper.TryParseEnum<TestPriority>("high", out var p) && p == TestPriority.High).IsTrue();
+      await Assert.That(PipelineHttpBindingHelper.TryParseGuid(null, out _)).IsFalse();
+      await Assert.That(PipelineHttpBindingHelper.TryParseDateOnly("", out _)).IsFalse();
+      await Assert.That(PipelineHttpBindingHelper.TryParseTimeOnly("99:99", out _)).IsFalse();
+
+      await Assert.That(() => PipelineHttpBindingHelper.GetRequiredTypeInfo<DateOnly>(AspNetJsonContext.Default))
+         .Throws<InvalidOperationException>();
+   }
+
+   private static async Task<(WebApplication App, string Address)> StartTestServerAsync()
+   {
+      var builder = WebApplication.CreateSlimBuilder();
+      builder.Logging.ClearProviders();
+      builder.WebHost.UseUrls("http://127.0.0.1:0");
+
+      builder.Services
+         .AddBeskarPipelines()
+         .UseHmacAuthentication(o => o.SecretKey = "aspnet-test-signing-key-32bytes!")
+         .AddGeneratedPipelineHandlers();
+
+      var app = builder.Build();
+      app.MapGeneratedPipelineEndpoints(AspNetJsonContext.Default);
+      await app.StartAsync();
+
+      var address = app.Services
+         .GetRequiredService<IServer>()
+         .Features.Get<IServerAddressesFeature>()!
+         .Addresses.First();
+
+      return (app, address);
+   }
+
+   private static async IAsyncEnumerable<int> YieldForever([EnumeratorCancellation] CancellationToken ct = default)
+   {
+      var i = 0;
+
+      while (true)
+      {
+         ct.ThrowIfCancellationRequested();
+         yield return ++i;
+         await Task.Yield();
+      }
+   }
+}
