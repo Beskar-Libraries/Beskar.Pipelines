@@ -25,7 +25,8 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
    private readonly TimeProvider _timeProvider;
    private readonly ITokenRevocationStore? _revocationStore;
    private readonly VerifiedTokenCache? _tokenCache;
-   private readonly Lock _keyLock = new();
+
+   private int _keyState;
    private int _disposed;
 
    /// <summary>Initializes a new <see cref="HmacSessionAuthenticator"/> with primary and optional rotated verification keys.</summary>
@@ -89,10 +90,18 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
 
       Span<byte> mac = stackalloc byte[MacLength];
 
-      lock (_keyLock)
+      if (!TryAcquireKeyRead())
       {
-         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+         throw new ObjectDisposedException(nameof(HmacSessionAuthenticator));
+      }
+
+      try
+      {
          HMACSHA256.HashData(_primaryKey, payloadSpan, mac);
+      }
+      finally
+      {
+         ReleaseKeyRead();
       }
 
       var encodedPayloadLen = Base64Url.GetEncodedLength(payloadByteCount);
@@ -271,45 +280,83 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
          return;
       }
 
-      lock (_keyLock)
+      while (true)
       {
-         for (var i = 0; i < _verificationKeys.Length; i++)
+         var state = Volatile.Read(ref _keyState);
+
+         if (state < 0)
          {
-            CryptographicOperations.ZeroMemory(_verificationKeys[i]);
+            break;
          }
+
+         if (Interlocked.CompareExchange(ref _keyState, state | int.MinValue, state) == state)
+         {
+            break;
+         }
+      }
+
+      var spin = new SpinWait();
+
+      while ((Volatile.Read(ref _keyState) & int.MaxValue) != 0)
+      {
+         spin.SpinOnce();
+      }
+
+      for (var i = 0; i < _verificationKeys.Length; i++)
+      {
+         CryptographicOperations.ZeroMemory(_verificationKeys[i]);
       }
 
       _tokenCache?.Clear();
    }
 
+   private bool TryAcquireKeyRead()
+   {
+      while (true)
+      {
+         var state = Volatile.Read(ref _keyState);
+
+         if (state < 0 || state == int.MaxValue)
+         {
+            return false;
+         }
+
+         if (Interlocked.CompareExchange(ref _keyState, state + 1, state) == state)
+         {
+            return true;
+         }
+      }
+   }
+
+   private void ReleaseKeyRead()
+      => Interlocked.Decrement(ref _keyState);
+
    private bool VerifySignatureConstantTime(ReadOnlySpan<byte> payloadBytes, ReadOnlySpan<byte> candidateMac)
    {
+      if (!TryAcquireKeyRead())
+      {
+         return false;
+      }
+
       Span<byte> expectedMac = stackalloc byte[MacLength];
 
       try
       {
-         lock (_keyLock)
+         for (var i = 0; i < _verificationKeys.Length; i++)
          {
-            if (Volatile.Read(ref _disposed) != 0)
+            HMACSHA256.HashData(_verificationKeys[i], payloadBytes, expectedMac);
+
+            if (CryptographicOperations.FixedTimeEquals(candidateMac, expectedMac))
             {
-               return false;
+               return true;
             }
-
-            for (var i = 0; i < _verificationKeys.Length; i++)
-            {
-               HMACSHA256.HashData(_verificationKeys[i], payloadBytes, expectedMac);
-
-               if (CryptographicOperations.FixedTimeEquals(candidateMac, expectedMac))
-               {
-                  return true;
-               }
-            }
-
-            return false;
          }
+
+         return false;
       }
       finally
       {
+         ReleaseKeyRead();
          CryptographicOperations.ZeroMemory(expectedMac);
       }
    }

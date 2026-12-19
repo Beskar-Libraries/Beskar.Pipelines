@@ -131,7 +131,7 @@ internal sealed class PipelineAspNetEndpointRenderer(
          }
 
          writer.WriteLine();
-         EmitHandlerEndpoint(ref writer, in h, jsonTypeVars);
+         EmitHandlerEndpoint(ref writer, i, in h, prefix, jsonTypeVars);
       }
 
       for (var i = 0; i < streams.Length; i++)
@@ -172,7 +172,9 @@ internal sealed class PipelineAspNetEndpointRenderer(
 
    private static void EmitHandlerEndpoint(
       ref CodeTextWriter writer,
+      int index,
       in HandlerSpec handler,
+      string prefix,
       Dictionary<string, string> jsonTypeVars)
    {
       var ep = handler.HttpEndpoint;
@@ -180,31 +182,102 @@ internal sealed class PipelineAspNetEndpointRenderer(
       var methodLit = PipelineGenerator.EscapeString(ep.Method);
       var readFormBody = ShouldReadFormBody(in ep);
       var readJsonBody = !readFormBody && ShouldReadJsonBody(in ep);
+      var preAuthorize = ShouldPreAuthorizeHandler(in handler);
 
       writer.WriteLineInterpolated($"endpoints.MapMethods(\"{routeLit}\", [\"{methodLit}\"], (RequestDelegate)(async http =>");
       writer.OpenBody();
       writer.WriteLine("var ct = http.RequestAborted;");
 
-      EmitRequestBindingAndConstruction(
-         ref writer,
-         handler.RequestTypeGlobalName,
-         in ep,
-         readFormBody,
-         readJsonBody,
-         jsonTypeVars);
-
-      writer.WriteLine();
-      writer.WriteLine("var pipeline = http.RequestServices.GetRequiredService<IPipelineDispatcher>();");
-      writer.WriteLine("using var lease = http.RentPipelineTransport();");
-
-      if (readFormBody)
+      if (preAuthorize)
       {
-         writer.WriteLine("lease.Transport.BindForm(formRead.Form!);");
+         writer.WriteLine("var pipeline = http.RequestServices.GetRequiredService<IPipelineDispatcher>();");
+         writer.WriteLine("using var lease = http.RentPipelineTransport();");
+         writer.WriteLine("var ctx = pipeline.RentContext(lease.Transport);");
+         writer.WriteLine();
+         writer.WriteLine("try");
+         writer.OpenBody();
+
+         if (!handler.IsRawPipeline)
+         {
+            if (!IsStageSkipped(in handler, "global::Beskar.Pipelines.Stages.CorrelationStage"))
+            {
+               writer.WriteLine("PipelineContextHelper.ApplyCorrelation(ctx);");
+            }
+
+            if (!IsStageSkipped(in handler, "global::Beskar.Pipelines.Stages.LanguageResolutionStage"))
+            {
+               writer.WriteLine("PipelineContextHelper.ApplyLanguage(ctx, http.RequestServices.GetService<LanguageOptions>());");
+            }
+
+            writer.WriteLine();
+         }
+
+         writer.WriteLineInterpolated($"if (!PipelineContextHelper.TryAuthorize(ctx, http.RequestServices, global::Beskar.Pipelines.{prefix}PipelineCompiled.__Auth_{index}, out var authError))");
+         writer.OpenBody();
+         writer.WriteLine("await http.WritePipelineErrorAsync(authError, ct).ConfigureAwait(false);");
+         writer.WriteLine("return;");
+         writer.CloseBody();
+
+         EmitRequestBindingAndConstruction(
+            ref writer,
+            handler.RequestTypeGlobalName,
+            in ep,
+            readFormBody,
+            readJsonBody,
+            jsonTypeVars);
+
+         writer.WriteLine();
+
+         if (readFormBody)
+         {
+            writer.WriteLine("lease.Transport.BindForm(formRead.Form!);");
+         }
+
+         writer.WriteLine("var result = await pipeline.SendAsync(request, ctx, ct).ConfigureAwait(false);");
+         writer.WriteLine();
+
+         EmitHandlerResponseWrite(ref writer, in ep, jsonTypeVars);
+
+         writer.CloseBody();
+         writer.WriteLine("finally");
+         writer.OpenBody();
+         writer.WriteLine("pipeline.ReturnContext(ctx);");
+         writer.CloseBody();
+      }
+      else
+      {
+         EmitRequestBindingAndConstruction(
+            ref writer,
+            handler.RequestTypeGlobalName,
+            in ep,
+            readFormBody,
+            readJsonBody,
+            jsonTypeVars);
+
+         writer.WriteLine();
+         writer.WriteLine("var pipeline = http.RequestServices.GetRequiredService<IPipelineDispatcher>();");
+         writer.WriteLine("using var lease = http.RentPipelineTransport();");
+
+         if (readFormBody)
+         {
+            writer.WriteLine("lease.Transport.BindForm(formRead.Form!);");
+         }
+
+         writer.WriteLine("var result = await pipeline.SendAsync(request, lease.Transport, ct).ConfigureAwait(false);");
+         writer.WriteLine();
+
+         EmitHandlerResponseWrite(ref writer, in ep, jsonTypeVars);
       }
 
-      writer.WriteLine("var result = await pipeline.SendAsync(request, lease.Transport, ct).ConfigureAwait(false);");
-      writer.WriteLine();
+      writer.DownIndent();
+      writer.WriteLine("}));");
+   }
 
+   private static void EmitHandlerResponseWrite(
+      ref CodeTextWriter writer,
+      in HttpEndpointSpec ep,
+      Dictionary<string, string> jsonTypeVars)
+   {
       if (ep.ResponseMode == 1)
       {
          if (ep.ResponseIsPipelineResult)
@@ -238,9 +311,26 @@ internal sealed class PipelineAspNetEndpointRenderer(
          writer.WriteLine("http.Response.ContentType = \"application/json; charset=utf-8\";");
          writer.WriteLineInterpolated($"await JsonSerializer.SerializeAsync(http.Response.Body, result, {respJsonVar}, ct).ConfigureAwait(false);");
       }
+   }
 
-      writer.DownIndent();
-      writer.WriteLine("}));");
+   private static bool ShouldPreAuthorizeHandler(in HandlerSpec handler)
+      => handler.Auth.IsRequired
+         && !handler.AllowAnonymous
+         && !IsStageSkipped(in handler, "global::Beskar.Pipelines.Stages.AuthorizationStage");
+
+   private static bool IsStageSkipped(in HandlerSpec handler, string stageOpenGlobalName)
+   {
+      var skipped = handler.SkippedStageOpenGlobalNames.Array;
+
+      for (var i = 0; i < skipped.Length; i++)
+      {
+         if (string.Equals(skipped[i], stageOpenGlobalName, StringComparison.Ordinal))
+         {
+            return true;
+         }
+      }
+
+      return false;
    }
 
    private static void EmitStreamEndpoint(
@@ -262,25 +352,10 @@ internal sealed class PipelineAspNetEndpointRenderer(
       writer.OpenBody();
       writer.WriteLine("var ct = http.RequestAborted;");
 
-      EmitRequestBindingAndConstruction(
-         ref writer,
-         streamHandler.QueryTypeGlobalName,
-         in ep,
-         readFormBody,
-         readJsonBody,
-         jsonTypeVars);
-
-      writer.WriteLine();
-      writer.WriteLine("var pipeline = http.RequestServices.GetRequiredService<IPipelineDispatcher>();");
-      writer.WriteLine("using var lease = http.RentPipelineTransport();");
-
-      if (readFormBody)
-      {
-         writer.WriteLine("lease.Transport.BindForm(formRead.Form!);");
-      }
-
       if (streamHandler.Auth.IsRequired)
       {
+         writer.WriteLine("var pipeline = http.RequestServices.GetRequiredService<IPipelineDispatcher>();");
+         writer.WriteLine("using var lease = http.RentPipelineTransport();");
          writer.WriteLine("var ctx = pipeline.RentContext(lease.Transport);");
          writer.WriteLine();
          writer.WriteLine("try");
@@ -293,7 +368,22 @@ internal sealed class PipelineAspNetEndpointRenderer(
          writer.WriteLine("await http.WritePipelineErrorAsync(authError, ct).ConfigureAwait(false);");
          writer.WriteLine("return;");
          writer.CloseBody();
+
+         EmitRequestBindingAndConstruction(
+            ref writer,
+            streamHandler.QueryTypeGlobalName,
+            in ep,
+            readFormBody,
+            readJsonBody,
+            jsonTypeVars);
+
          writer.WriteLine();
+
+         if (readFormBody)
+         {
+            writer.WriteLine("lease.Transport.BindForm(formRead.Form!);");
+         }
+
          writer.WriteLine("var stream = pipeline.StreamAsync(request, ctx, ct);");
          writer.WriteLineInterpolated($"await http.WriteServerSentEventsAsync(stream, {itemJsonVar}, \"{eventLit}\", ct).ConfigureAwait(false);");
          writer.CloseBody();
@@ -304,6 +394,23 @@ internal sealed class PipelineAspNetEndpointRenderer(
       }
       else
       {
+         EmitRequestBindingAndConstruction(
+            ref writer,
+            streamHandler.QueryTypeGlobalName,
+            in ep,
+            readFormBody,
+            readJsonBody,
+            jsonTypeVars);
+
+         writer.WriteLine();
+         writer.WriteLine("var pipeline = http.RequestServices.GetRequiredService<IPipelineDispatcher>();");
+         writer.WriteLine("using var lease = http.RentPipelineTransport();");
+
+         if (readFormBody)
+         {
+            writer.WriteLine("lease.Transport.BindForm(formRead.Form!);");
+         }
+
          writer.WriteLine("var stream = pipeline.StreamAsync(request, lease.Transport, ct);");
          writer.WriteLineInterpolated($"await http.WriteServerSentEventsAsync(stream, {itemJsonVar}, \"{eventLit}\", ct).ConfigureAwait(false);");
       }

@@ -8,7 +8,7 @@ namespace Beskar.Pipelines.Stages;
 /// <summary>
 /// Compile-time conditional validation stage invoking <see cref="IValidatable.TryValidate"/> with zero boxing on struct requests.
 /// </summary>
-[PipelineStage(250, RequiresInterface = typeof(IValidatable))]
+[PipelineStage(320, RequiresInterface = typeof(IValidatable))]
 public sealed class ValidationStage<TRequest, TResponse> : IPipelineStage<TRequest, TResponse>
    where TRequest : IValidatable
    where TResponse : IPipelineFailureFactory<TResponse>

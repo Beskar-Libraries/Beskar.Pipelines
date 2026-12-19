@@ -63,8 +63,8 @@ public sealed class PipelineMetricsAndObservabilityTests
       await using var scope = provider.CreateAsyncScope();
       var dispatcher = scope.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
 
-      await dispatcher.SendAsync(new TestProtectedCommand(0), new InMemoryTransportContext());
       await dispatcher.SendAsync(new TestProtectedCommand(1), new InMemoryTransportContext());
+      await dispatcher.SendAsync(new TestProtectedCommand(0), new InMemoryTransportContext().WithMetadata("Authorization", $"Bearer {token}"));
       await dispatcher.SendAsync(new TestProtectedCommand(1), new InMemoryTransportContext().WithMetadata("Authorization", $"Bearer {token}"));
       await dispatcher.SendAsync(new TestProtectedCommand(2), new InMemoryTransportContext().WithMetadata("Authorization", $"Bearer {token}"));
       await dispatcher.SendAsync(new TestProtectedCommand(3), new InMemoryTransportContext().WithMetadata("Authorization", $"Bearer {token}"));

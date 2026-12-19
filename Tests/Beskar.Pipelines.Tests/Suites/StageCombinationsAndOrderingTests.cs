@@ -23,9 +23,16 @@ public sealed class StageCombinationsAndOrderingTests
       var handler = scope.ServiceProvider.GetRequiredService<TestFullComboHandler>();
       var adminToken = auth.IssueToken(new PipelinePrincipal("u-1", "Admin", "t1", ["admin"], [], clock.GetUtcNow().AddHours(1)));
 
-      var badValidation = await dispatcher.SendAsync(
+      var unauthInvalid = await dispatcher.SendAsync(
          new TestFullComboCommand(-1),
          new InMemoryTransportContext());
+
+      await Assert.That(unauthInvalid.Error.Kind).IsEqualTo(PipelineErrorKind.Unauthorized);
+      await Assert.That(handler.Calls).IsEqualTo(0);
+
+      var badValidation = await dispatcher.SendAsync(
+         new TestFullComboCommand(-1),
+         new InMemoryTransportContext().WithMetadata("Authorization", $"Bearer {adminToken}"));
 
       await Assert.That(badValidation.Error.Kind).IsEqualTo(PipelineErrorKind.Validation);
       await Assert.That(handler.Calls).IsEqualTo(0);

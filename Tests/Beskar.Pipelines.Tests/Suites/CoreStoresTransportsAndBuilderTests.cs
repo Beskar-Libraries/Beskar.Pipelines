@@ -320,17 +320,17 @@ public sealed class CoreStoresTransportsAndBuilderTests
 
       await Assert.That(transport.ResponseMetadata["Content-Language"]).IsEqualTo(language);
 
-      if (amount <= 0)
-      {
-         await Assert.That(res.Error.Kind).IsEqualTo(PipelineErrorKind.Validation);
-      }
-      else if (authMode is "none" or "invalid")
+      if (authMode is "none" or "invalid")
       {
          await Assert.That(res.Error.Kind).IsEqualTo(PipelineErrorKind.Unauthorized);
       }
       else if (authMode is "wrong-role" or "wrong-scope")
       {
          await Assert.That(res.Error.Kind).IsEqualTo(PipelineErrorKind.Forbidden);
+      }
+      else if (amount <= 0)
+      {
+         await Assert.That(res.Error.Kind).IsEqualTo(PipelineErrorKind.Validation);
       }
       else
       {

@@ -87,6 +87,14 @@ public sealed class PipelineGeneratorCodegenAndCachingTests
       await Assert.That(endpointCode.Contains("TryParseGuid", StringComparison.Ordinal)).IsTrue();
       await Assert.That(endpointCode.Contains("TryParseEnum", StringComparison.Ordinal)).IsTrue();
       await Assert.That(endpointCode.Contains("WriteServerSentEventsAsync", StringComparison.Ordinal)).IsTrue();
+
+      var authIdx = endpointCode.IndexOf("PipelineContextHelper.TryAuthorize", StringComparison.Ordinal);
+      var parseGuidIdx = endpointCode.IndexOf("TryParseGuid", StringComparison.Ordinal);
+      var readJsonIdx = endpointCode.IndexOf("TryReadJsonBodyAsync", StringComparison.Ordinal);
+
+      await Assert.That(authIdx).IsGreaterThan(-1);
+      await Assert.That(authIdx).IsLessThan(parseGuidIdx);
+      await Assert.That(authIdx).IsLessThan(readJsonIdx);
    }
 
    [Test]

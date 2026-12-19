@@ -44,9 +44,9 @@ public sealed class PipelineExecutionAndStagesTests
       var dispatcher = scope.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
       var auth = provider.GetRequiredService<ITokenAuthenticator>();
 
-      var invalid = await dispatcher.SendAsync(new TestProtectedCommand(0), new InMemoryTransportContext().WithMetadata("Accept-Language", "de"));
-      await Assert.That(invalid.IsFailure).IsTrue();
-      await Assert.That(invalid.Error.Kind).IsEqualTo(PipelineErrorKind.Validation);
+      var unauthInvalid = await dispatcher.SendAsync(new TestProtectedCommand(0), new InMemoryTransportContext().WithMetadata("Accept-Language", "de"));
+      await Assert.That(unauthInvalid.IsFailure).IsTrue();
+      await Assert.That(unauthInvalid.Error.Kind).IsEqualTo(PipelineErrorKind.Unauthorized);
 
       var anon = await dispatcher.SendAsync(new TestProtectedCommand(10), new InMemoryTransportContext());
       await Assert.That(anon.Error.Kind).IsEqualTo(PipelineErrorKind.Unauthorized);
@@ -60,6 +60,10 @@ public sealed class PipelineExecutionAndStagesTests
       await Assert.That(wrongScope.Error.Kind).IsEqualTo(PipelineErrorKind.Forbidden);
 
       var adminToken = auth.IssueToken(new PipelinePrincipal("u-admin", "A", "t1", ["admin"], ["orders:write"], clock.GetUtcNow().AddHours(1)));
+
+      var invalid = await dispatcher.SendAsync(new TestProtectedCommand(0), new InMemoryTransportContext().WithMetadata("Authorization", $"Bearer {adminToken}").WithMetadata("Accept-Language", "de"));
+      await Assert.That(invalid.IsFailure).IsTrue();
+      await Assert.That(invalid.Error.Kind).IsEqualTo(PipelineErrorKind.Validation);
 
       var ok1 = await dispatcher.SendAsync(new TestProtectedCommand(10), new InMemoryTransportContext().WithMetadata("X-Session-Token", adminToken));
       var ok2 = await dispatcher.SendAsync(new TestProtectedCommand(15), new InMemoryTransportContext().WithCookie("beskar_sid", adminToken));

@@ -12,9 +12,9 @@ Stages execute in ascending `Order`. Conditional stages are omitted completely f
 | `200` | `LanguageResolutionStage` | Global | Negotiates BCP-47 language from cookie -> `Accept-Language` -> default language (`en`, `de`, `es` built in). |
 | `220` | `TimeoutStage` | `[PipelineTimeout(ms)]` | Cancels linked `CancellationToken` via `TimeProvider` and returns localized `Unavailable` (`pipeline.timeout`). |
 | `240` | `RetryStage` | `[PipelineRetry(max, delayMs)]` | Exponential backoff retry on transient `Unavailable` errors using `TimeProvider`. |
-| `250` | `ValidationStage` | `IValidatable` | Allocation-free `TryValidate(localizer, language, out error)` short-circuit. |
 | `300` | `AuthorizationStage` | `[Authorize]` (`HonorAllowAnonymous`) | Authenticates cookie/Bearer token, checks roles/scopes, populates `context.Principal`. |
 | `310` | `FeatureGateStage` *(adapter)* | `[FeatureGate("key")]` | Evaluates `Beskar.FeatureFlags` with populated principal before consuming quotas. |
+| `320` | `ValidationStage` | `IValidatable` | Allocation-free `TryValidate(localizer, language, out error)` short-circuit after auth and feature gating. |
 | `350` | `ConcurrencyLimitStage` | `[ConcurrencyLimit("bucket", max)]` | Non-blocking bulkhead limiting in-flight concurrency (`Retry-After: 1`). |
 | `400` | `RateLimitStage` | `[RateLimit("bucket", permits, sec)]` | Fixed-window limiter partitioned by `Principal.PartitionKey` or `RemoteAddress`, sets `X-RateLimit-*` / `Retry-After`. |
 | `420` | `ResponseCacheStage` | `[CacheResponse(ttlSec)]` | Bounded response cache varying by language/principal (`X-Cache: HIT` / `MISS`); defaults `VaryByPrincipal = true` on `[Authorize]` queries. |

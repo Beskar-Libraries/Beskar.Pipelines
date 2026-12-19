@@ -31,11 +31,20 @@ public sealed class AspNetFormsAndAuthorizedSseTests
          using var client = new HttpClient { BaseAddress = new Uri(address) };
          var auth = app.Services.GetRequiredService<ITokenAuthenticator>();
 
+         var unauthBadParamResp = await client.GetAsync("/secure-events/not-an-int");
+         await Assert.That(unauthBadParamResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
          var unauthResp = await client.GetAsync("/secure-events/2");
          await Assert.That(unauthResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
          await Assert.That(unauthResp.Content.Headers.ContentType?.MediaType).IsEqualTo("application/json");
 
          var memberToken = auth.IssueToken(new PipelinePrincipal("u-mem", "M", "t1", ["member"], [], DateTimeOffset.UtcNow.AddHours(1)));
+         using var memberBadParamReq = new HttpRequestMessage(HttpMethod.Get, "/secure-events/not-an-int");
+         memberBadParamReq.Headers.TryAddWithoutValidation("Authorization", $"Bearer {memberToken}");
+
+         var memberBadParamResp = await client.SendAsync(memberBadParamReq);
+         await Assert.That(memberBadParamResp.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+
          using var memberReq = new HttpRequestMessage(HttpMethod.Get, "/secure-events/2");
          memberReq.Headers.TryAddWithoutValidation("Authorization", $"Bearer {memberToken}");
 
@@ -44,6 +53,11 @@ public sealed class AspNetFormsAndAuthorizedSseTests
          await Assert.That(forbiddenResp.Content.Headers.ContentType?.MediaType).IsEqualTo("application/json");
 
          var adminToken = auth.IssueToken(new PipelinePrincipal("u-adm", "A", "t1", ["admin"], [], DateTimeOffset.UtcNow.AddHours(1)));
+         using var adminBadParamReq = new HttpRequestMessage(HttpMethod.Get, "/secure-events/not-an-int");
+         adminBadParamReq.Headers.TryAddWithoutValidation("Authorization", $"Bearer {adminToken}");
+
+         var adminBadParamResp = await client.SendAsync(adminBadParamReq);
+         await Assert.That(adminBadParamResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
          using var adminReq = new HttpRequestMessage(HttpMethod.Get, "/secure-events/2");
          adminReq.Headers.TryAddWithoutValidation("Authorization", $"Bearer {adminToken}");
 
