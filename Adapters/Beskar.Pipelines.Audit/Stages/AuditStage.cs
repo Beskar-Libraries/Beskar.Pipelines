@@ -40,23 +40,7 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
    private readonly bool _recordFailures;
    private readonly bool _recordExceptions;
 
-   /// <summary>Initializes an <see cref="AuditStage{TRequest, TResponse}"/> backed directly by a singleton <see cref="IAuditRecorder"/>.</summary>
-   public AuditStage(
-      IAuditRecorder recorder,
-      PipelineAuditOptions? options = null,
-      TimeProvider? timeProvider = null)
-   {
-      ArgumentNullException.ThrowIfNull(recorder);
-
-      _directRecorder = recorder;
-      _options = options ?? new PipelineAuditOptions();
-      _timeProvider = timeProvider ?? TimeProvider.System;
-
-      InitializeMetadata(out _eventCode, out _category, out _scopeTypeOverride, out _successSeverity, out _recordFailures, out _recordExceptions);
-   }
-
    /// <summary>Initializes an <see cref="AuditStage{TRequest, TResponse}"/> using DI scope resolution (safe for both singleton and scoped <see cref="IAuditRecorder"/> sinks).</summary>
-   [ActivatorUtilitiesConstructor]
    public AuditStage(
       IServiceScopeFactory scopeFactory,
       PipelineAuditOptions? options = null,
@@ -71,6 +55,27 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
 
       InitializeMetadata(out _eventCode, out _category, out _scopeTypeOverride, out _successSeverity, out _recordFailures, out _recordExceptions);
    }
+
+   private AuditStage(
+      IAuditRecorder recorder,
+      PipelineAuditOptions? options,
+      TimeProvider? timeProvider)
+   {
+      ArgumentNullException.ThrowIfNull(recorder);
+
+      _directRecorder = recorder;
+      _options = options ?? new PipelineAuditOptions();
+      _timeProvider = timeProvider ?? TimeProvider.System;
+
+      InitializeMetadata(out _eventCode, out _category, out _scopeTypeOverride, out _successSeverity, out _recordFailures, out _recordExceptions);
+   }
+
+   /// <summary>Creates an <see cref="AuditStage{TRequest, TResponse}"/> bound directly to a singleton <see cref="IAuditRecorder"/> instance without DI scope overhead.</summary>
+   public static AuditStage<TRequest, TResponse> Create(
+      IAuditRecorder recorder,
+      PipelineAuditOptions? options = null,
+      TimeProvider? timeProvider = null)
+      => new(recorder, options, timeProvider);
 
    /// <inheritdoc />
    public async ValueTask<TResponse> ExecuteAsync<TNext>(

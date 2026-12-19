@@ -27,4 +27,9 @@
       <Project Path="Adapters/Beskar.Pipelines.Audit/Beskar.Pipelines.Audit.csproj" />
       <Project Path="Adapters/Beskar.Pipelines.FeatureFlags/Beskar.Pipelines.FeatureFlags.csproj" />
    </Folder>
+   <Folder Name="/Examples/">
+      <Project Path="Examples/Beskar.Pipelines.Example.Core/Beskar.Pipelines.Example.Core.csproj" />
+      <Project Path="Examples/Beskar.Pipelines.Example.AspNetCore/Beskar.Pipelines.Example.AspNetCore.csproj" />
+      <Project Path="Examples/Beskar.Pipelines.Example.FullStack/Beskar.Pipelines.Example.FullStack.csproj" />
+   </Folder>
 </Solution>
