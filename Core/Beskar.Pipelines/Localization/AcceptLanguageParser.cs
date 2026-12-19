@@ -78,7 +78,7 @@ public static class AcceptLanguageParser
       return bestMatch;
    }
 
-   /// <summary>Matches a single language tag (exact or primary subtag, such as <c>"de-DE"</c> → <c>"de"</c>) against <paramref name="supportedLanguages"/>.</summary>
+   /// <summary>Matches a single language tag (exact or RFC 4647 right-to-left subtag fallback, such as <c>"zh-Hans-CN"</c> -> <c>"zh-Hans"</c> -> <c>"zh"</c>) against <paramref name="supportedLanguages"/>.</summary>
    public static string? MatchSupported(ReadOnlySpan<char> tag, ReadOnlySpan<string> supportedLanguages)
    {
       tag = tag.Trim();
@@ -88,30 +88,27 @@ public static class AcceptLanguageParser
          return null;
       }
 
-      for (var i = 0; i < supportedLanguages.Length; i++)
+      var candidate = tag;
+
+      while (true)
       {
-         if (tag.Equals(supportedLanguages[i].AsSpan(), StringComparison.OrdinalIgnoreCase))
-         {
-            return supportedLanguages[i];
-         }
-      }
-
-      var dash = tag.IndexOf('-');
-
-      if (dash > 0)
-      {
-         var primary = tag[..dash];
-
          for (var i = 0; i < supportedLanguages.Length; i++)
          {
-            if (primary.Equals(supportedLanguages[i].AsSpan(), StringComparison.OrdinalIgnoreCase))
+            if (candidate.Equals(supportedLanguages[i].AsSpan(), StringComparison.OrdinalIgnoreCase))
             {
                return supportedLanguages[i];
             }
          }
-      }
 
-      return null;
+         var dash = candidate.LastIndexOf('-');
+
+         if (dash <= 0)
+         {
+            return null;
+         }
+
+         candidate = candidate[..dash];
+      }
    }
 
    private static bool TryParseQuality(ReadOnlySpan<char> param, out double quality)

@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Diagnostics.CodeAnalysis;
 using Beskar.Pipelines.Contracts.Interfaces;
 
 namespace Beskar.Pipelines.Localization;
@@ -106,19 +107,58 @@ public sealed class DictionaryPipelineLocalizer : IPipelineLocalizer
    /// <inheritdoc />
    public string GetString(string language, string key)
    {
-      if (!string.IsNullOrEmpty(language)
-         && _catalog.TryGetValue(language, out var bucket)
-         && bucket.TryGetValue(key, out var localized))
+      if (string.IsNullOrEmpty(key))
+      {
+         return key ?? string.Empty;
+      }
+
+      if (!string.IsNullOrEmpty(language) && TryGetWithSubtagFallback(language, key, out var localized))
       {
          return localized;
       }
 
-      if (_catalog.TryGetValue(_defaultLanguage, out var fallbackBucket)
-         && fallbackBucket.TryGetValue(key, out var fallback))
+      if (TryGetWithSubtagFallback(_defaultLanguage, key, out var fallback))
       {
          return fallback;
       }
 
+      if (!string.Equals(_defaultLanguage, "en", StringComparison.OrdinalIgnoreCase)
+         && _catalog.TryGetValue("en", out var englishBucket)
+         && englishBucket.TryGetValue(key, out var english))
+      {
+         return english;
+      }
+
       return key;
+   }
+
+   private bool TryGetWithSubtagFallback(string language, string key, [NotNullWhen(true)] out string? value)
+   {
+      var span = language.AsSpan().Trim();
+
+      if (!span.IsEmpty)
+      {
+         var lookup = _catalog.GetAlternateLookup<ReadOnlySpan<char>>();
+
+         while (true)
+         {
+            if (lookup.TryGetValue(span, out var bucket) && bucket.TryGetValue(key, out value))
+            {
+               return true;
+            }
+
+            var dash = span.LastIndexOf('-');
+
+            if (dash <= 0)
+            {
+               break;
+            }
+
+            span = span[..dash];
+         }
+      }
+
+      value = null;
+      return false;
    }
 }
