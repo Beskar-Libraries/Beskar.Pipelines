@@ -1,6 +1,7 @@
 using System.Reflection;
 using Beskar.FeatureFlags.Contracts.Enums;
 using Beskar.FeatureFlags.Contracts.Interfaces;
+using Beskar.FeatureFlags.Contracts.Models;
 using Beskar.Pipelines.Contracts.Attributes;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
@@ -56,17 +57,17 @@ public sealed class FeatureGateStage<TRequest, TResponse> : IPipelineStage<TRequ
          return next.InvokeAsync(request, context, ct);
       }
 
-      var flagContext = context.ToFlagContext(_options);
-
-      if (request is IFeatureFlagContextContributor contributor)
-      {
-         flagContext = contributor.EnrichFlagContext(flagContext, context) ?? flagContext;
-      }
+      FlagContext? flagContext = null;
+      var snapshot = _evaluator.GetSnapshot();
 
       for (var i = 0; i < _gates.Length; i++)
       {
          var gate = _gates[i];
-         var evaluation = _evaluator.EvaluateBool(gate.FlagKey, gate.DefaultValue, flagContext);
+         var effectiveContext = CanEvaluateWithoutContext(snapshot, gate.FlagKey)
+            ? FlagContext.Empty
+            : (flagContext ??= BuildFlagContext(request, context));
+
+         var evaluation = _evaluator.EvaluateBool(gate.FlagKey, gate.DefaultValue, effectiveContext);
 
          if (!evaluation.Value)
          {
@@ -85,6 +86,35 @@ public sealed class FeatureGateStage<TRequest, TResponse> : IPipelineStage<TRequ
       }
 
       return next.InvokeAsync(request, context, ct);
+   }
+
+   private static bool CanEvaluateWithoutContext(FlagSnapshot? snapshot, string flagKey)
+   {
+      if (snapshot is null)
+      {
+         return false;
+      }
+
+      if (snapshot.GlobalKillSwitchActive)
+      {
+         return true;
+      }
+
+      return snapshot.TryGet(flagKey, out var definition)
+         && definition is not null
+         && (definition.KillSwitchActive || !definition.Enabled || definition.IsFastFallthrough);
+   }
+
+   private FlagContext BuildFlagContext(TRequest request, PipelineContext context)
+   {
+      var flagContext = context.ToFlagContext(_options);
+
+      if (request is IFeatureFlagContextContributor contributor)
+      {
+         flagContext = contributor.EnrichFlagContext(flagContext, context) ?? flagContext;
+      }
+
+      return flagContext;
    }
 
    private static ResolvedFeatureGate[] BuildResolvedGates(PipelineFeatureFlagOptions options)
