@@ -129,4 +129,92 @@ public sealed class MqttTokenRevocationSyncTests
          await broker.StopAsync();
       }
    }
+
+   [Test]
+   public async Task RevocationSyncClampsFarFutureExpiryAndSetsMessageExpiryInterval()
+   {
+      var clock = new MqttTestClock();
+      var endPoint = new MemoryEndPoint($"beskar-pipe-mqtt-exp-{Guid.NewGuid():N}");
+
+      var broker = MqttServerFactory.CreateBuilder()
+         .UseMemory(endPoint)
+         .WithDefaultClientIdGenerator()
+         .Build();
+
+      uint? observedExpiry = null;
+      using var interceptor = broker.Events.OnPublishIntercept.Add((ctx, _) =>
+      {
+         if (ctx.PublishMessage.Topic.StartsWith("beskar/exp/revocations/", StringComparison.Ordinal))
+         {
+            observedExpiry = ctx.PublishMessage.MessageExpiryInterval;
+         }
+
+         return ValueTask.CompletedTask;
+      });
+
+      await broker.StartAsync();
+
+      var clientA = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
+      var clientB = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
+
+      await clientA.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("exp-a").WithProtocolVersion(MqttProtocolVersion.V50).Build());
+      await clientB.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("exp-b").WithProtocolVersion(MqttProtocolVersion.V50).Build());
+
+      try
+      {
+         var optionsA = new MqttPipelineOptions
+         {
+            NodeId = "node-exp-a",
+            TopicPrefix = "beskar/exp",
+            MaxRevocationLifetime = TimeSpan.FromMinutes(2)
+         };
+
+         var optionsB = new MqttPipelineOptions
+         {
+            NodeId = "node-exp-b",
+            TopicPrefix = "beskar/exp",
+            MaxRevocationLifetime = TimeSpan.FromMinutes(2)
+         };
+
+         await using var syncA = new MqttTokenRevocationSync(clientA, options: optionsA, timeProvider: clock);
+         await using var syncB = new MqttTokenRevocationSync(clientB, options: optionsB, timeProvider: clock);
+
+         await syncA.StartAsync();
+         await syncB.StartAsync();
+
+         await syncA.RevokeAndPublishAsync("tok-far-future", clock.GetUtcNow().AddDays(365));
+
+         await Assert.That(observedExpiry).IsNotNull();
+         await Assert.That(observedExpiry!.Value).IsEqualTo(120u);
+
+         var farPayload = Encoding.UTF8.GetBytes($"{{\"tid\":\"tok-remote-9999\",\"exp\":{DateTimeOffset.MaxValue.ToUnixTimeSeconds()}}}");
+
+         await clientA.PublishAsync(new PublishOptions(64)
+         {
+            TopicUtf8Bytes = Encoding.UTF8.GetBytes("beskar/exp/revocations/tok-remote-9999"),
+            Payload = new ReadOnlySequence<byte>(farPayload),
+            QualityOfService = QualityOfServiceType.AtLeastOnce
+         });
+
+         using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+         {
+            while (!syncB.IsRevoked("tok-remote-9999") && !cts.IsCancellationRequested)
+            {
+               await Task.Delay(5, cts.Token);
+            }
+         }
+
+         await Assert.That(syncB.IsRevoked("tok-remote-9999")).IsTrue();
+
+         clock.Advance(TimeSpan.FromMinutes(3));
+
+         await Assert.That(syncB.IsRevoked("tok-remote-9999")).IsFalse();
+      }
+      finally
+      {
+         await clientB.DisconnectAsync(new DisconnectOptions());
+         await clientA.DisconnectAsync(new DisconnectOptions());
+         await broker.StopAsync();
+      }
+   }
 }

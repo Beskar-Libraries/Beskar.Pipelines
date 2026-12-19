@@ -242,4 +242,32 @@ public sealed class ConcurrencyStressAndBoundsTests
          await dispatcher.SendAsync(new TestSlowCommand(new TaskCompletionSource()), new InMemoryTransportContext(), cts.Token))
          .Throws<OperationCanceledException>();
    }
+
+   [Test]
+   public async Task TokenRevocationStoreEnforcesMaxEntriesSoonestEvictionAndPreventsTtlDowngrade()
+   {
+      var clock = new ManualTimeProvider();
+      var store = new InMemoryTokenRevocationStore(clock, pruneThreshold: 1024, maxEntries: 64);
+
+      store.Revoke("sub-second", clock.GetUtcNow().AddMilliseconds(500));
+      await Assert.That(store.IsRevoked("sub-second")).IsTrue();
+
+      store.Revoke("long-lived", clock.GetUtcNow().AddHours(4));
+      store.Revoke("long-lived", clock.GetUtcNow().AddSeconds(10));
+
+      clock.Advance(TimeSpan.FromSeconds(20));
+      await Assert.That(store.IsRevoked("long-lived")).IsTrue();
+
+      for (var i = 0; i < 80; i++)
+      {
+         store.Revoke(
+            string.Create(CultureInfo.InvariantCulture, $"tok-{i}"),
+            clock.GetUtcNow().AddMinutes(1 + i));
+      }
+
+      await Assert.That(store.Count).IsLessThanOrEqualTo(72);
+      await Assert.That(store.EvictedActiveCount).IsGreaterThan(0);
+      await Assert.That(store.IsRevoked("long-lived")).IsTrue();
+      await Assert.That(store.IsRevoked("tok-79")).IsTrue();
+   }
 }

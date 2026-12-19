@@ -34,6 +34,10 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
    private readonly byte[] _signatureHeaderUtf8;
    private readonly byte[]? _hmacKey;
 
+   private readonly long _maxRevocationLifetimeSeconds;
+   private readonly int _maxPublishRetries;
+   private readonly TimeSpan _retryBaseDelay;
+
    private readonly Channel<(string TokenId, long ExpiresAtUnix)> _outboundChannel;
    private readonly SemaphoreSlim _startGate = new(1, 1);
    private readonly Lock _stateLock = new();
@@ -82,6 +86,11 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       {
          _hmacKey = Encoding.UTF8.GetBytes(_options.HmacSecret);
       }
+
+      var rawLifetimeSeconds = (long)_options.MaxRevocationLifetime.TotalSeconds;
+      _maxRevocationLifetimeSeconds = Math.Clamp(rawLifetimeSeconds > 0 ? rawLifetimeSeconds : 2_592_000L, 60L, uint.MaxValue);
+      _maxPublishRetries = Math.Max(0, _options.MaxRevocationPublishRetries);
+      _retryBaseDelay = _options.RevocationRetryBaseDelay >= TimeSpan.Zero ? _options.RevocationRetryBaseDelay : TimeSpan.Zero;
 
       var capacity = Math.Max(16, _options.MaxPendingRevocationPublishes);
       _outboundChannel = Channel.CreateBounded<(string TokenId, long ExpiresAtUnix)>(
@@ -187,6 +196,9 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       {
          DecrementPendingAndSignalIfIdle();
          Interlocked.Increment(ref _totalPublishFailures);
+         _options.OnBackgroundPublishError?.Invoke(
+            tokenId,
+            new InvalidOperationException("Outbound token revocation broadcast queue is full."));
          return;
       }
 
@@ -324,7 +336,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
             {
                try
                {
-                  await PublishRevocationAsync(item.TokenId, item.ExpiresAtUnix, ct).ConfigureAwait(false);
+                  await PublishWithRetryAsync(item.TokenId, item.ExpiresAtUnix, ct).ConfigureAwait(false);
                }
                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                {
@@ -352,8 +364,44 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       }
    }
 
+   private async ValueTask PublishWithRetryAsync(string tokenId, long expiresAtUnix, CancellationToken ct)
+   {
+      for (var attempt = 0; ; attempt++)
+      {
+         try
+         {
+            await PublishRevocationAsync(tokenId, expiresAtUnix, ct).ConfigureAwait(false);
+            return;
+         }
+         catch (OperationCanceledException) when (ct.IsCancellationRequested)
+         {
+            throw;
+         }
+         catch when (attempt < _maxPublishRetries)
+         {
+            if (_retryBaseDelay > TimeSpan.Zero)
+            {
+               var multiplier = 1 << Math.Min(attempt, 10);
+               var delay = TimeSpan.FromTicks(_retryBaseDelay.Ticks * multiplier);
+               await Task.Delay(delay, _timeProvider, ct).ConfigureAwait(false);
+            }
+         }
+      }
+   }
+
    private async ValueTask PublishRevocationAsync(string tokenId, long expiresAtUnix, CancellationToken ct)
    {
+      var nowUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
+      var remainingSeconds = expiresAtUnix - nowUnix;
+
+      if (remainingSeconds <= 0)
+      {
+         return;
+      }
+
+      var effectiveExpiryInterval = (uint)Math.Min(remainingSeconds, _maxRevocationLifetimeSeconds);
+      var clampedExpiresAtUnix = nowUnix + effectiveExpiryInterval;
+
       var segment = EncodeTopicSegment(tokenId);
       var topic = _revocationTopicPrefix + segment;
       var topicUtf8 = Encoding.UTF8.GetBytes(topic);
@@ -364,7 +412,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       {
          writer.WriteStartObject();
          writer.WriteString("tid"u8, tokenId);
-         writer.WriteNumber("exp"u8, expiresAtUnix);
+         writer.WriteNumber("exp"u8, clampedExpiresAtUnix);
          writer.WriteEndObject();
       }
 
@@ -374,6 +422,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
          Payload = new ReadOnlySequence<byte>(payloadBuffer.WrittenMemory),
          QualityOfService = _options.QualityOfService,
          Retain = _options.RetainRevocations,
+         MessageExpiryInterval = effectiveExpiryInterval,
          PayloadFormat = PayloadFormat.CharacterData,
          ContentTypeUtf8Bytes = MqttPipelineHeaders.JsonContentTypeUtf8
       };
@@ -437,12 +486,20 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
          return ValueTask.CompletedTask;
       }
 
-      if (expiresAtUnix <= _timeProvider.GetUtcNow().ToUnixTimeSeconds())
+      var nowUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
+
+      if (expiresAtUnix <= nowUnix)
       {
          return ValueTask.CompletedTask;
       }
 
-      _inner.Revoke(tokenId, DateTimeOffset.FromUnixTimeSeconds(expiresAtUnix));
+      var maxAllowedExp = nowUnix <= DateTimeOffset.MaxValue.ToUnixTimeSeconds() - _maxRevocationLifetimeSeconds
+         ? nowUnix + _maxRevocationLifetimeSeconds
+         : DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
+      var effectiveExp = Math.Min(expiresAtUnix, maxAllowedExp);
+
+      _inner.Revoke(tokenId, DateTimeOffset.FromUnixTimeSeconds(effectiveExp));
       Interlocked.Increment(ref _totalApplied);
       return ValueTask.CompletedTask;
    }

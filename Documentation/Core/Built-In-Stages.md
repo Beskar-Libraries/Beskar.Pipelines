@@ -31,6 +31,7 @@ services
    {
       o.MaxPooledContexts = 512;
       o.MaxRateLimitKeys = 50_000;
+      o.MaxRevokedTokens = 50_000;
       o.MaxIdempotencyEntries = 20_000;
       o.MaxResponseCacheEntries = 10_000;
    })

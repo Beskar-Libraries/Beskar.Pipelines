@@ -1,6 +1,8 @@
 using System.Text.Json.Serialization;
 using Beskar.Mqtt.Common.Interfaces;
+using Beskar.Pipelines.Auth;
 using Beskar.Pipelines.Contracts.Interfaces;
+using Beskar.Pipelines.DependencyInjection;
 using Beskar.Pipelines.Mqtt.Bridge;
 using Beskar.Pipelines.Mqtt.Options;
 using Beskar.Pipelines.Mqtt.Revocation;
@@ -107,11 +109,19 @@ public static class MqttPipelineBuilderExtensions
       MqttPipelineOptions options)
    {
       services.Replace(ServiceDescriptor.Singleton(sp =>
-         new MqttTokenRevocationSync(
+      {
+         var timeProvider = sp.GetRequiredService<TimeProvider>();
+         var pipelineOptions = sp.GetService<PipelineOptions>();
+         var innerStore = new InMemoryTokenRevocationStore(
+            timeProvider,
+            maxEntries: pipelineOptions?.MaxRevokedTokens ?? 100_000);
+
+         return new MqttTokenRevocationSync(
             client,
-            innerStore: null,
+            innerStore,
             options,
-            sp.GetRequiredService<TimeProvider>())));
+            timeProvider);
+      }));
 
       services.Replace(ServiceDescriptor.Singleton<ITokenRevocationStore>(sp => sp.GetRequiredService<MqttTokenRevocationSync>()));
    }

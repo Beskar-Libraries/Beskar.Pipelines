@@ -4,22 +4,42 @@ using Beskar.Pipelines.Contracts.Interfaces;
 namespace Beskar.Pipelines.Auth;
 
 /// <summary>
-/// Thread-safe, bounded in-memory revocation store tracking invalidated token identifiers until expiration.
+/// Thread-safe, strictly memory-bounded in-memory revocation store tracking invalidated token identifiers until expiration.
 /// </summary>
 public sealed class InMemoryTokenRevocationStore : ITokenRevocationStore
 {
+   private static readonly long MaxDateTimeOffsetUnixSeconds = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
    private readonly ConcurrentDictionary<string, long> _revoked = new(StringComparer.Ordinal);
    private readonly TimeProvider _timeProvider;
+
    private readonly int _pruneThreshold;
+   private readonly int _maxEntries;
+
    private int _opsSincePrune;
+   private int _pruning;
    private int _hasEntries;
+   private long _evictedActiveCount;
 
    /// <summary>Initializes a new <see cref="InMemoryTokenRevocationStore"/>.</summary>
-   public InMemoryTokenRevocationStore(TimeProvider? timeProvider = null, int pruneThreshold = 1024)
+   public InMemoryTokenRevocationStore(
+      TimeProvider? timeProvider = null,
+      int pruneThreshold = 1024,
+      int maxEntries = 100_000)
    {
       _timeProvider = timeProvider ?? TimeProvider.System;
       _pruneThreshold = Math.Max(64, pruneThreshold);
+      _maxEntries = Math.Max(64, maxEntries);
    }
+
+   /// <summary>Current approximate number of tracked revoked token identifiers.</summary>
+   public int Count => _revoked.Count;
+
+   /// <summary>Configured maximum number of active revoked token identifiers retained in memory.</summary>
+   public int MaxEntries => _maxEntries;
+
+   /// <summary>Total active, non-expired revocations evicted due to reaching <see cref="MaxEntries"/>.</summary>
+   public long EvictedActiveCount => Volatile.Read(ref _evictedActiveCount);
 
    /// <inheritdoc />
    public void Revoke(string tokenId, DateTimeOffset expiresAtUtc)
@@ -29,21 +49,38 @@ public sealed class InMemoryTokenRevocationStore : ITokenRevocationStore
          return;
       }
 
-      var expUnix = expiresAtUtc.ToUnixTimeSeconds();
-      var nowUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
+      var now = _timeProvider.GetUtcNow();
+
+      if (expiresAtUtc <= now)
+      {
+         return;
+      }
+
+      var nowUnix = now.ToUnixTimeSeconds();
+      var expUnix = ComputeExpiryUnixSeconds(expiresAtUtc);
 
       if (expUnix <= nowUnix)
       {
          return;
       }
 
-      _revoked[tokenId] = expUnix;
+      if (_revoked.Count >= _maxEntries && !_revoked.ContainsKey(tokenId))
+      {
+         PruneOrEvict(nowUnix);
+      }
+
+      _revoked.AddOrUpdate(
+         tokenId,
+         static (_, newExp) => newExp,
+         static (_, existing, newExp) => existing >= newExp ? existing : newExp,
+         expUnix);
+
       Volatile.Write(ref _hasEntries, 1);
 
       if (Interlocked.Increment(ref _opsSincePrune) >= _pruneThreshold)
       {
          Interlocked.Exchange(ref _opsSincePrune, 0);
-         PruneExpired(nowUnix);
+         TryPruneExpired(nowUnix);
       }
    }
 
@@ -71,7 +108,83 @@ public sealed class InMemoryTokenRevocationStore : ITokenRevocationStore
       return true;
    }
 
-   private void PruneExpired(long nowUnix)
+   private static long ComputeExpiryUnixSeconds(DateTimeOffset expiresAtUtc)
+   {
+      var expUnix = expiresAtUtc.ToUnixTimeSeconds();
+
+      if (expUnix < MaxDateTimeOffsetUnixSeconds && DateTimeOffset.FromUnixTimeSeconds(expUnix) < expiresAtUtc)
+      {
+         expUnix++;
+      }
+
+      return expUnix;
+   }
+
+   private void TryPruneExpired(long nowUnix)
+   {
+      if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
+      {
+         return;
+      }
+
+      try
+      {
+         PruneExpiredCore(nowUnix);
+      }
+      finally
+      {
+         Volatile.Write(ref _pruning, 0);
+      }
+   }
+
+   private void PruneOrEvict(long nowUnix)
+   {
+      if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
+      {
+         return;
+      }
+
+      try
+      {
+         PruneExpiredCore(nowUnix);
+
+         if (_revoked.Count < _maxEntries)
+         {
+            return;
+         }
+
+         var targetEvictions = Math.Max(1, _maxEntries / 8);
+         var snapshot = new List<KeyValuePair<string, long>>(_revoked.Count);
+
+         foreach (var pair in _revoked)
+         {
+            snapshot.Add(pair);
+         }
+
+         snapshot.Sort(static (a, b) => a.Value.CompareTo(b.Value));
+
+         var evicted = 0;
+
+         for (var i = 0; i < snapshot.Count && evicted < targetEvictions; i++)
+         {
+            if (_revoked.TryRemove(snapshot[i]))
+            {
+               evicted++;
+
+               if (snapshot[i].Value > nowUnix)
+               {
+                  Interlocked.Increment(ref _evictedActiveCount);
+               }
+            }
+         }
+      }
+      finally
+      {
+         Volatile.Write(ref _pruning, 0);
+      }
+   }
+
+   private void PruneExpiredCore(long nowUnix)
    {
       foreach (var pair in _revoked)
       {

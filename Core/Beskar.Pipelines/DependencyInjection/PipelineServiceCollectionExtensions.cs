@@ -48,8 +48,9 @@ public static class PipelineServiceCollectionExtensions
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<PipelineOptions>().MaxRateLimitKeys));
 
-         services.TryAddSingleton<ITokenRevocationStore>(static sp =>
-            new InMemoryTokenRevocationStore(sp.GetRequiredService<TimeProvider>()));
+         services.TryAddSingleton<ITokenRevocationStore>(static sp => new InMemoryTokenRevocationStore(
+            sp.GetRequiredService<TimeProvider>(),
+            maxEntries: sp.GetRequiredService<PipelineOptions>().MaxRevokedTokens));
 
          services.TryAddSingleton<ITokenAuthenticator>(RejectAllTokenAuthenticator.Shared);
 

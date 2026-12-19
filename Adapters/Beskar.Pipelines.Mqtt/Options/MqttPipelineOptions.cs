@@ -32,6 +32,15 @@ public sealed class MqttPipelineOptions
    /// <summary>Maximum number of pending asynchronous revocation broadcasts queued from synchronous <c>Revoke</c> calls.</summary>
    public int MaxPendingRevocationPublishes { get; set; } = 1024;
 
+   /// <summary>Upper bound applied to MQTT v5.0 revocation message expiry and incoming revocation lifetimes (defaults to 30 days).</summary>
+   public TimeSpan MaxRevocationLifetime { get; set; } = TimeSpan.FromDays(30);
+
+   /// <summary>Maximum number of retry attempts when a background revocation broadcast fails transiently (defaults to 3).</summary>
+   public int MaxRevocationPublishRetries { get; set; } = 3;
+
+   /// <summary>Base delay for exponential backoff retries when a background revocation broadcast fails (defaults to 50 ms).</summary>
+   public TimeSpan RevocationRetryBaseDelay { get; set; } = TimeSpan.FromMilliseconds(50);
+
    /// <summary>Optional callback invoked with <c>(topic, reason)</c> when an incoming message fails verification or decoding.</summary>
    public Action<string, string>? OnRejectedMessage { get; set; }
 
