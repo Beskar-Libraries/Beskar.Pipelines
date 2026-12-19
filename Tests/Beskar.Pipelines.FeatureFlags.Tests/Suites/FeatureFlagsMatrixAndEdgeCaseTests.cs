@@ -56,7 +56,7 @@ public sealed class FeatureFlagsMatrixAndEdgeCaseTests
 
       var flagCtx = ctx.ToFlagContext(options);
 
-      var expectEmpty = !authenticated && !hasCorrelationId && !includeLanguage;
+      var expectEmpty = !authenticated && !includeLanguage;
       await Assert.That(ReferenceEquals(flagCtx, FlagContext.Empty)).IsEqualTo(expectEmpty);
 
       if (!expectEmpty)
@@ -64,9 +64,7 @@ public sealed class FeatureFlagsMatrixAndEdgeCaseTests
          await Assert.That(flagCtx.UserId).IsEqualTo(authenticated ? "u-1" : null);
          await Assert.That(flagCtx.TenantId).IsEqualTo(authenticated && hasTenant ? "t-1" : null);
 
-         var expectedSession = authenticated
-            ? ctx.Principal.TokenId
-            : (hasCorrelationId ? "corr-1" : null);
+         var expectedSession = authenticated ? ctx.Principal.TokenId : null;
 
          await Assert.That(flagCtx.SessionId).IsEqualTo(expectedSession);
          await Assert.That(flagCtx.TryGetAttribute("language", out var lang) && lang.SequenceEqual("de")).IsEqualTo(includeLanguage);
@@ -253,5 +251,52 @@ public sealed class FeatureFlagsMatrixAndEdgeCaseTests
       await Assert.That(() => new FeatureGateStage<DarkLaunchQuery, PipelineResult<string>>(null!, new DictionaryPipelineLocalizer())).Throws<ArgumentNullException>();
       await Assert.That(() => new FeatureGateStage<DarkLaunchQuery, PipelineResult<string>>(evaluator, null!)).Throws<ArgumentNullException>();
       await Assert.That(() => ((PipelineContext)null!).ToFlagContext()).Throws<ArgumentNullException>();
+   }
+
+   [Test]
+   public async Task AnonymousCorrelationIdAndUntrustedAppVersionHeadersAreHardenedByDefault()
+   {
+      var anonCtx = new PipelineContext();
+      anonCtx.Initialize(
+         new InMemoryTransportContext(correlationId: "spoofed-corr-1").WithMetadata("X-App-Version", "2.4.1"),
+         0);
+
+      var defaultFlagCtx = anonCtx.ToFlagContext(new PipelineFeatureFlagOptions());
+      await Assert.That(ReferenceEquals(defaultFlagCtx, FlagContext.Empty)).IsTrue();
+      await Assert.That(defaultFlagCtx.SessionId).IsNull();
+      await Assert.That(defaultFlagCtx.AppVersion).IsNull();
+
+      var optInSession = anonCtx.ToFlagContext(new PipelineFeatureFlagOptions
+      {
+         UseCorrelationIdAsAnonymousSessionId = true,
+         AppVersionHeaderName = "X-App-Version"
+      });
+      await Assert.That(optInSession.SessionId).IsEqualTo("spoofed-corr-1");
+      await Assert.That(optInSession.AppVersion).IsEqualTo("2.4.1");
+
+      var versionOptions = new PipelineFeatureFlagOptions { AppVersionHeaderName = "X-App-Version" };
+
+      string[] rejectedVersions =
+      [
+         new string('1', 65),
+         "2.0.0\r\nX-Injected: 1",
+         "2.0.0;drop",
+         "2.0.0/extra",
+         "2.0.0 beta",
+         "\t2.0.0"
+      ];
+
+      for (var i = 0; i < rejectedVersions.Length; i++)
+      {
+         var badCtx = new PipelineContext();
+         badCtx.Initialize(new InMemoryTransportContext().WithMetadata("X-App-Version", rejectedVersions[i]), 0);
+         var badFlagCtx = badCtx.ToFlagContext(versionOptions);
+         await Assert.That(badFlagCtx.AppVersion).IsNull();
+      }
+
+      var prereleaseCtx = new PipelineContext();
+      prereleaseCtx.Initialize(new InMemoryTransportContext().WithMetadata("X-App-Version", " 2.4.1-rc.1+build.42 "), 0);
+      var prereleaseFlagCtx = prereleaseCtx.ToFlagContext(versionOptions);
+      await Assert.That(prereleaseFlagCtx.AppVersion).IsEqualTo("2.4.1-rc.1+build.42");
    }
 }

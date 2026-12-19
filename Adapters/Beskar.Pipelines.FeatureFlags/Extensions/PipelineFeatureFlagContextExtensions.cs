@@ -1,3 +1,4 @@
+using System.Buffers;
 using Beskar.FeatureFlags.Contracts.Models;
 using Beskar.Pipelines.Contracts.Models;
 using Beskar.Pipelines.FeatureFlags.Options;
@@ -9,10 +10,13 @@ namespace Beskar.Pipelines.FeatureFlags.Extensions;
 /// </summary>
 public static class PipelineFeatureFlagContextExtensions
 {
+   private static readonly SearchValues<char> AllowedAppVersionChars =
+      SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-+");
+
    extension(PipelineContext context)
    {
       /// <summary>
-      /// Builds a <see cref="FlagContext"/> from the current <see cref="PipelineContext"/> principal, correlation/session ID, and optional <paramref name="options"/>.
+      /// Builds a <see cref="FlagContext"/> from the current <see cref="PipelineContext"/> principal and optional <paramref name="options"/>.
       /// Returns <see cref="FlagContext.Empty"/> with zero allocations when no identity or configured metadata is present.
       /// </summary>
       public FlagContext ToFlagContext(PipelineFeatureFlagOptions? options = null)
@@ -24,7 +28,9 @@ public static class PipelineFeatureFlagContextExtensions
          var tenantId = !string.IsNullOrEmpty(principal.TenantId) ? principal.TenantId : null;
          var sessionId = principal.IsAuthenticated && !string.IsNullOrEmpty(principal.TokenId)
             ? principal.TokenId
-            : (!string.IsNullOrEmpty(context.CorrelationId) ? context.CorrelationId : null);
+            : (options?.UseCorrelationIdAsAnonymousSessionId == true && !string.IsNullOrEmpty(context.CorrelationId)
+               ? context.CorrelationId
+               : null);
 
          var env = options?.Environment;
          var region = options?.Region;
@@ -33,9 +39,9 @@ public static class PipelineFeatureFlagContextExtensions
          if (options is not null
             && !string.IsNullOrEmpty(options.AppVersionHeaderName)
             && context.Transport.TryGetMetadata(options.AppVersionHeaderName, out var rawVersion)
-            && !string.IsNullOrWhiteSpace(rawVersion))
+            && TryNormalizeAppVersion(rawVersion, out var normalizedVersion))
          {
-            appVersion = rawVersion.Trim();
+            appVersion = normalizedVersion;
          }
 
          var includeLang = options?.IncludeLanguageAttribute == true && !string.IsNullOrEmpty(context.Language);
@@ -83,5 +89,27 @@ public static class PipelineFeatureFlagContextExtensions
 
          return flagContext;
       }
+   }
+
+   private static bool TryNormalizeAppVersion(string? raw, out string normalized)
+   {
+      if (string.IsNullOrEmpty(raw))
+      {
+         normalized = string.Empty;
+         return false;
+      }
+
+      var trimmed = raw.AsSpan().Trim(' ');
+
+      if (trimmed.IsEmpty
+         || trimmed.Length > PipelineFeatureFlagOptions.MaxAppVersionLength
+         || trimmed.ContainsAnyExcept(AllowedAppVersionChars))
+      {
+         normalized = string.Empty;
+         return false;
+      }
+
+      normalized = trimmed.Length == raw.Length ? raw : new string(trimmed);
+      return true;
    }
 }

@@ -9,14 +9,25 @@ namespace Beskar.Pipelines.FeatureFlags.Options;
 /// </summary>
 public sealed class PipelineFeatureFlagOptions
 {
+   /// <summary>Maximum permitted character length for client-supplied app version metadata values.</summary>
+   public const int MaxAppVersionLength = 64;
+
    /// <summary>Optional deployment environment populated on <see cref="FlagContext.Environment"/> (for example, <c>prod</c> or <c>staging</c>).</summary>
    public string? Environment { get; set; }
 
    /// <summary>Optional cluster region or zone populated on <see cref="FlagContext.Region"/> (for example, <c>eu-central-1</c>).</summary>
    public string? Region { get; set; }
 
-   /// <summary>Optional transport metadata/header name read into <see cref="FlagContext.AppVersion"/> for SemVer targeting rules (defaults to <c>X-App-Version</c>; set <see langword="null"/> to disable).</summary>
-   public string? AppVersionHeaderName { get; set; } = "X-App-Version";
+   /// <summary>
+   /// Optional transport metadata/header name read into <see cref="FlagContext.AppVersion"/> for SemVer targeting rules (defaults to <see langword="null"/>, disabled).
+   /// Set explicitly (for example, <c>"X-App-Version"</c>) only for non-security rollout targeting; client-supplied headers must not guard sensitive authorization checks.
+   /// </summary>
+   public string? AppVersionHeaderName { get; set; }
+
+   /// <summary>
+   /// Whether anonymous requests may fall back to <see cref="PipelineContext.CorrelationId"/> as <see cref="FlagContext.SessionId"/> (defaults to <see langword="false"/> to prevent client-controlled <c>X-Correlation-Id</c> rollout brute-forcing).
+   /// </summary>
+   public bool UseCorrelationIdAsAnonymousSessionId { get; set; }
 
    /// <summary>Default localized error code returned when a gate evaluates to <see langword="false"/> (defaults to <c>feature.disabled</c>).</summary>
    public string DefaultErrorCode { get; set; } = "feature.disabled";

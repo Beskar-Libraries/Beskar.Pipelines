@@ -267,10 +267,19 @@ public sealed class FeatureFlagsEdgeCasesAndPrecedenceTests
 
       var anonCtx = new PipelineContext();
       anonCtx.Initialize(new InMemoryTransportContext(correlationId: "corr-session-fallback").WithMetadata("X-App-Version", "3.0.0"), 0);
-      var anonFlagCtx = anonCtx.ToFlagContext(new PipelineFeatureFlagOptions { AppVersionHeaderName = null });
+      var anonDefaultFlagCtx = anonCtx.ToFlagContext(new PipelineFeatureFlagOptions());
 
-      await Assert.That(anonFlagCtx.SessionId).IsEqualTo("corr-session-fallback");
-      await Assert.That(anonFlagCtx.AppVersion).IsNull();
+      await Assert.That(anonDefaultFlagCtx.SessionId).IsNull();
+      await Assert.That(anonDefaultFlagCtx.AppVersion).IsNull();
+
+      var anonOptInFlagCtx = anonCtx.ToFlagContext(new PipelineFeatureFlagOptions
+      {
+         AppVersionHeaderName = null,
+         UseCorrelationIdAsAnonymousSessionId = true
+      });
+
+      await Assert.That(anonOptInFlagCtx.SessionId).IsEqualTo("corr-session-fallback");
+      await Assert.That(anonOptInFlagCtx.AppVersion).IsNull();
 
       var authCtx = new PipelineContext();
       authCtx.Initialize(new InMemoryTransportContext(correlationId: "corr-ignored"), 0);
