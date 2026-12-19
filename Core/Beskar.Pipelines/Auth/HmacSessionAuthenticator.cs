@@ -89,44 +89,60 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
 
       if (payloadByteCount > MaxPayloadUtf8Bytes)
       {
-         throw new ArgumentException($"Encoded principal payload ({payloadByteCount} bytes) exceeds maximum token size of {MaxPayloadUtf8Bytes} bytes.", nameof(principal));
+         throw new ArgumentException(
+            string.Create(
+               CultureInfo.InvariantCulture,
+               $"Encoded principal payload ({payloadByteCount} bytes) exceeds maximum token size of {MaxPayloadUtf8Bytes} bytes."),
+            nameof(principal));
       }
 
       using var payloadOwner = SpanOwner<byte>.Allocate(payloadByteCount);
       var payloadSpan = payloadOwner.Span;
-      Encoding.UTF8.GetBytes(payloadText, payloadSpan);
-
       Span<byte> mac = stackalloc byte[MacLength];
-
-      if (!TryAcquireKeyRead())
-      {
-         throw new ObjectDisposedException(nameof(HmacSessionAuthenticator));
-      }
 
       try
       {
-         HMACSHA256.HashData(_primaryKey, payloadSpan, mac);
+         Encoding.UTF8.GetBytes(payloadText, payloadSpan);
+
+         if (!TryAcquireKeyRead())
+         {
+            throw new ObjectDisposedException(nameof(HmacSessionAuthenticator));
+         }
+
+         try
+         {
+            HMACSHA256.HashData(_primaryKey, payloadSpan, mac);
+         }
+         finally
+         {
+            ReleaseKeyRead();
+         }
+
+         var encodedPayloadLen = Base64Url.GetEncodedLength(payloadByteCount);
+         var encodedMacLen = Base64Url.GetEncodedLength(MacLength);
+         var totalChars = encodedPayloadLen + 1 + encodedMacLen;
+
+         using var charOwner = SpanOwner<char>.Allocate(totalChars);
+         var dest = charOwner.Span;
+
+         try
+         {
+            var writtenPayload = Base64Url.EncodeToChars(payloadSpan, dest);
+            dest[writtenPayload] = '.';
+            var writtenMac = Base64Url.EncodeToChars(mac, dest[(writtenPayload + 1)..]);
+
+            return new string(dest[..(writtenPayload + 1 + writtenMac)]);
+         }
+         finally
+         {
+            dest.Clear();
+         }
       }
       finally
       {
-         ReleaseKeyRead();
+         CryptographicOperations.ZeroMemory(mac);
+         CryptographicOperations.ZeroMemory(payloadSpan);
       }
-
-      var encodedPayloadLen = Base64Url.GetEncodedLength(payloadByteCount);
-      var encodedMacLen = Base64Url.GetEncodedLength(MacLength);
-      var totalChars = encodedPayloadLen + 1 + encodedMacLen;
-
-      using var charOwner = SpanOwner<char>.Allocate(totalChars);
-      var dest = charOwner.Span;
-
-      var writtenPayload = Base64Url.EncodeToChars(payloadSpan, dest);
-      dest[writtenPayload] = '.';
-      var writtenMac = Base64Url.EncodeToChars(mac, dest[(writtenPayload + 1)..]);
-
-      CryptographicOperations.ZeroMemory(mac);
-      CryptographicOperations.ZeroMemory(payloadSpan);
-
-      return new string(dest[..(writtenPayload + 1 + writtenMac)]);
    }
 
    /// <inheritdoc />
@@ -183,59 +199,83 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
 
       Span<byte> decodedMacBuf = stackalloc byte[64];
 
-      if (Base64Url.DecodeFromChars(macChars, decodedMacBuf, out _, out var macWritten) != OperationStatus.Done
-         || macWritten != MacLength)
+      try
       {
-         return false;
+         if (Base64Url.DecodeFromChars(macChars, decodedMacBuf, out _, out var macWritten) != OperationStatus.Done
+            || macWritten != MacLength)
+         {
+            return false;
+         }
+
+         var maxPayloadBytes = Base64Url.GetMaxDecodedLength(payloadChars.Length);
+
+         if (maxPayloadBytes is <= 0 or > MaxPayloadUtf8Bytes)
+         {
+            return false;
+         }
+
+         using var payloadOwner = SpanOwner<byte>.Allocate(maxPayloadBytes);
+         var payloadBuf = payloadOwner.Span;
+
+         try
+         {
+            if (Base64Url.DecodeFromChars(payloadChars, payloadBuf, out _, out var payloadLen) != OperationStatus.Done
+               || payloadLen <= 0)
+            {
+               return false;
+            }
+
+            var payloadBytes = payloadBuf[..payloadLen];
+
+            if (!VerifySignatureConstantTime(payloadBytes, decodedMacBuf[..MacLength]))
+            {
+               return false;
+            }
+
+            var maxChars = Encoding.UTF8.GetMaxCharCount(payloadLen);
+            using var textOwner = SpanOwner<char>.Allocate(maxChars);
+            var textBuf = textOwner.Span;
+
+            try
+            {
+               var charLen = Encoding.UTF8.GetChars(payloadBytes, textBuf);
+
+               if (!TryParsePayload(textBuf[..charLen], out var parsedPrincipal))
+               {
+                  return false;
+               }
+
+               if (Volatile.Read(ref _disposed) != 0)
+               {
+                  return false;
+               }
+
+               principal = parsedPrincipal;
+               _tokenCache?.Set(token, principal, _timeProvider.GetUtcNow());
+
+               if (Volatile.Read(ref _disposed) != 0)
+               {
+                  _tokenCache?.Remove(token);
+                  principal = null;
+                  return false;
+               }
+
+               return true;
+            }
+            finally
+            {
+               textBuf.Clear();
+            }
+         }
+         finally
+         {
+            CryptographicOperations.ZeroMemory(payloadBuf);
+         }
       }
-
-      var maxPayloadBytes = Base64Url.GetMaxDecodedLength(payloadChars.Length);
-
-      if (maxPayloadBytes is <= 0 or > MaxPayloadUtf8Bytes)
+      finally
       {
-         return false;
+         CryptographicOperations.ZeroMemory(decodedMacBuf);
       }
-
-      using var payloadOwner = SpanOwner<byte>.Allocate(maxPayloadBytes);
-
-      if (Base64Url.DecodeFromChars(payloadChars, payloadOwner.Span, out _, out var payloadLen) != OperationStatus.Done
-         || payloadLen <= 0)
-      {
-         return false;
-      }
-
-      var payloadBytes = payloadOwner.Span[..payloadLen];
-
-      if (!VerifySignatureConstantTime(payloadBytes, decodedMacBuf[..MacLength]))
-      {
-         return false;
-      }
-
-      var maxChars = Encoding.UTF8.GetMaxCharCount(payloadLen);
-      using var textOwner = SpanOwner<char>.Allocate(maxChars);
-      var charLen = Encoding.UTF8.GetChars(payloadBytes, textOwner.Span);
-
-      if (!TryParsePayload(textOwner.Span[..charLen], out var parsedPrincipal))
-      {
-         return false;
-      }
-
-      if (Volatile.Read(ref _disposed) != 0)
-      {
-         return false;
-      }
-
-      principal = parsedPrincipal;
-      _tokenCache?.Set(token, principal, _timeProvider.GetUtcNow());
-
-      if (Volatile.Read(ref _disposed) != 0)
-      {
-         _tokenCache?.Remove(token);
-         principal = null;
-         return false;
-      }
-
-      return true;
    }
 
    private bool TryParsePayload(ReadOnlySpan<char> remaining, [NotNullWhen(true)] out PipelinePrincipal? principal)
@@ -489,8 +529,13 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       return filled == result.Length ? result : result[..filled];
    }
 
-   private static string EscapeField(string value)
+   private static string EscapeField(string? value)
    {
+      if (string.IsNullOrEmpty(value))
+      {
+         return string.Empty;
+      }
+
       if (value.IndexOf('%') < 0 && value.IndexOf('|') < 0)
       {
          return value;
@@ -499,8 +544,13 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       return value.Replace("%", "%25", StringComparison.Ordinal).Replace("|", "%7C", StringComparison.Ordinal);
    }
 
-   private static string EscapeCsvItem(string value)
+   private static string EscapeCsvItem(string? value)
    {
+      if (string.IsNullOrEmpty(value))
+      {
+         return string.Empty;
+      }
+
       if (value.IndexOf('%') < 0 && value.IndexOf('|') < 0 && value.IndexOf(',') < 0)
       {
          return value;
