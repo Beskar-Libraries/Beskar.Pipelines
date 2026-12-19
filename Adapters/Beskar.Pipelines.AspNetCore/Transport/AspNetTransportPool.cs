@@ -20,7 +20,7 @@ public sealed class AspNetTransportPool
       _pool = new ObjectPool<AspNetTransportContext>(new ObjectPoolOptions<AspNetTransportContext>
       {
          FactoryFunc = static () => new AspNetTransportContext(),
-         ReturnFunc = static ctx => ctx.TryResetForPool(),
+         ReturnFunc = static _ => true,
          MaxSize = clamped,
          InitialSize = Math.Min(16, clamped)
       });
@@ -32,10 +32,15 @@ public sealed class AspNetTransportPool
       ArgumentNullException.ThrowIfNull(httpContext);
 
       var ctx = _pool.Get(null);
-      ctx.Bind(httpContext);
-      return new AspNetTransportLease(this, ctx);
+      var generation = ctx.BindForPool(httpContext);
+      return new AspNetTransportLease(this, ctx, generation);
    }
 
-   internal void Return(AspNetTransportContext context)
-      => _pool.Return(context);
+   internal void Return(AspNetTransportContext context, long expectedGeneration)
+   {
+      if (context.TryClaimReturn(expectedGeneration))
+      {
+         _pool.Return(context);
+      }
+   }
 }

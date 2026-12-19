@@ -36,6 +36,12 @@ public sealed class PipelineAuditOptions
    /// <summary>Severity for audited executions throwing an unhandled exception (defaults to <see cref="AuditSeverity.Critical"/>).</summary>
    public AuditSeverity UnhandledExceptionSeverity { get; set; } = AuditSeverity.Critical;
 
+   /// <summary>Optional severity override when an audited execution is canceled via caller <see cref="CancellationToken"/>; defaults to <see cref="UnhandledExceptionSeverity"/> when unset.</summary>
+   public AuditSeverity? CancellationSeverity { get; set; }
+
+   /// <summary>Maximum time allowed for flushing a compliance audit record after the request <see cref="CancellationToken"/> has already been canceled (defaults to 5 seconds).</summary>
+   public TimeSpan PostCancellationWriteTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
    /// <summary>Whether authorization denials (<c>401</c>/<c>403</c>) on <c>[Audited]</c> requests are recorded by <see cref="Stages.AuditAuthorizationStage{TRequest, TResponse}"/> (defaults to <see langword="true"/>).</summary>
    public bool RecordAuthorizationFailures { get; set; } = true;
 

@@ -1,8 +1,11 @@
+using Beskar.Memory.Code.EnumGenerator.Attributes;
+
 namespace Beskar.Pipelines.Audit.Enums;
 
 /// <summary>
 /// Execution outcome recorded by <see cref="Stages.AuditStage{TRequest, TResponse}"/>.
 /// </summary>
+[FastEnum]
 public enum PipelineAuditOutcome : byte
 {
    /// <summary>Handler completed without a pipeline error or exception.</summary>

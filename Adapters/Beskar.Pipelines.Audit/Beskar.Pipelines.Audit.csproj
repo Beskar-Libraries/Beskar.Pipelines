@@ -16,6 +16,7 @@
    <ItemGroup>
       <PackageReference Include="Beskar.Audit" />
       <PackageReference Include="Beskar.Audit.Contracts" />
+      <PackageReference Include="Beskar.Memory.Code.EnumGenerator" PrivateAssets="analyzers;build;buildTransitive" />
    </ItemGroup>
 
 </Project>

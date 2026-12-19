@@ -1,4 +1,5 @@
 using System.Globalization;
+using Beskar.Audit.Context;
 using Beskar.Audit.Contracts.Enums;
 using Beskar.Audit.Contracts.Interfaces;
 using Beskar.Audit.Contracts.Models;
@@ -46,6 +47,7 @@ internal static class AuditStageRecorder
       PipelineAuditOptions options,
       IAuditRecorder? directRecorder,
       IServiceScopeFactory? scopeFactory,
+      TimeProvider timeProvider,
       PipelineContext context,
       PipelineAuditOutcome outcome,
       AuditSeverity severity,
@@ -54,7 +56,7 @@ internal static class AuditStageRecorder
       Exception? exception,
       CancellationToken ct)
    {
-      var hasTenant = !string.IsNullOrEmpty(context.Principal.TenantId);
+      var hasTenant = context.IsAuthenticated && !string.IsNullOrEmpty(context.Principal.TenantId);
       var scopeType = metadata.ScopeTypeOverride ?? (hasTenant ? options.TenantScopeType : options.FallbackScopeType);
       var scopeId = hasTenant ? context.Principal.TenantId! : options.DefaultScopeId;
       var actorId = context.IsAuthenticated && !string.IsNullOrEmpty(context.UserId)
@@ -62,12 +64,7 @@ internal static class AuditStageRecorder
          : options.AnonymousActorId;
 
       var auditable = request as IAuditableRequest;
-      var targetId = !string.IsNullOrEmpty(auditable?.AuditTargetId)
-         ? auditable.AuditTargetId
-         : requestTypeName;
-
       var requestName = string.IsNullOrEmpty(context.RequestName) ? requestTypeName : context.RequestName;
-
       var auditEvent = new PipelineAuditEventContext(
          metadata.EventCode,
          requestName,
@@ -75,7 +72,7 @@ internal static class AuditStageRecorder
          scopeType,
          scopeId,
          actorId,
-         targetId,
+         requestTypeName,
          severity,
          outcome,
          durationMs,
@@ -84,11 +81,37 @@ internal static class AuditStageRecorder
          exception,
          context);
 
-      var message = options.MessageFormatter?.Invoke(auditEvent) ?? FormatDefaultMessage(auditEvent);
-      var auditCt = ct.IsCancellationRequested ? CancellationToken.None : ct;
+      CancellationTokenSource? postCancelCts = null;
 
       try
       {
+         var customTargetId = auditable?.AuditTargetId;
+
+         if (!string.IsNullOrEmpty(customTargetId) && !string.Equals(customTargetId, requestTypeName, StringComparison.Ordinal))
+         {
+            auditEvent = auditEvent with { TargetId = customTargetId };
+         }
+
+         var message = options.MessageFormatter?.Invoke(auditEvent) ?? FormatDefaultMessage(auditEvent);
+         CancellationToken auditCt;
+
+         if (ct.IsCancellationRequested)
+         {
+            if (options.PostCancellationWriteTimeout > TimeSpan.Zero)
+            {
+               postCancelCts = new CancellationTokenSource(options.PostCancellationWriteTimeout, timeProvider);
+               auditCt = postCancelCts.Token;
+            }
+            else
+            {
+               auditCt = CancellationToken.None;
+            }
+         }
+         else
+         {
+            auditCt = ct;
+         }
+
          if (directRecorder is not null)
          {
             await WriteRecordAsync(directRecorder, options, auditEvent, auditable, message, auditCt).ConfigureAwait(false);
@@ -112,7 +135,20 @@ internal static class AuditStageRecorder
       }
       catch (Exception auditEx) when (!options.FailClosed)
       {
-         options.OnAuditError?.Invoke(auditEvent, auditEx);
+         if (options.OnAuditError is { } onAuditError)
+         {
+            try
+            {
+               onAuditError(auditEvent, auditEx);
+            }
+            catch
+            {
+            }
+         }
+      }
+      finally
+      {
+         postCancelCts?.Dispose();
       }
    }
 
@@ -146,7 +182,9 @@ internal static class AuditStageRecorder
 
          if (char.IsUpper(c))
          {
-            if (i > 0 && (!char.IsUpper(span[i - 1]) || (i + 1 < span.Length && char.IsLower(span[i + 1]))))
+            if (i > 0
+               && span[i - 1] != '_'
+               && (!char.IsUpper(span[i - 1]) || (i + 1 < span.Length && char.IsLower(span[i + 1]))))
             {
                buffer[pos++] = '_';
             }
@@ -170,25 +208,63 @@ internal static class AuditStageRecorder
       string message,
       CancellationToken ct)
    {
-      var recordTask = recorder.RecordRawAsync(
-         eventCode: auditEvent.EventCode,
-         scopeType: auditEvent.ScopeType,
-         scopeId: auditEvent.ScopeId,
-         actorId: auditEvent.ActorId,
-         targetId: auditEvent.TargetId,
-         fields: (ref AuditExtraFieldsWriter fields) => WriteFields(ref fields, options, auditEvent, auditable),
-         message: message,
-         severity: auditEvent.Severity,
-         category: auditEvent.Category,
-         ct: ct);
+      var ambientData = new AuditContextData
+      {
+         ActorId = auditEvent.ActorId,
+         CorrelationId = !string.IsNullOrEmpty(auditEvent.CorrelationId) ? auditEvent.CorrelationId : null,
+         ClientIp = options.IncludeRemoteAddress && !string.IsNullOrEmpty(auditEvent.PipelineContext.Transport.RemoteAddress)
+            ? auditEvent.PipelineContext.Transport.RemoteAddress
+            : null,
+         Language = !string.IsNullOrEmpty(auditEvent.PipelineContext.Language) ? auditEvent.PipelineContext.Language : null
+      };
 
-      return recordTask.IsCompletedSuccessfully
-         ? ValueTask.CompletedTask
-         : AwaitRecordAsync(recordTask);
+      var ambientScope = AuditAmbientContext.Push(in ambientData);
+      ValueTask<AuditRecord> recordTask;
+
+      try
+      {
+         recordTask = recorder.RecordRawAsync(
+            eventCode: auditEvent.EventCode,
+            scopeType: auditEvent.ScopeType,
+            scopeId: auditEvent.ScopeId,
+            actorId: auditEvent.ActorId,
+            targetId: auditEvent.TargetId,
+            fields: (ref AuditExtraFieldsWriter fields) => WriteFields(ref fields, options, auditEvent, auditable),
+            message: message,
+            severity: auditEvent.Severity,
+            category: auditEvent.Category,
+            ct: ct);
+      }
+      catch
+      {
+         ambientScope.Dispose();
+         throw;
+      }
+
+      if (recordTask.IsCompletedSuccessfully)
+      {
+         try
+         {
+            _ = recordTask.Result;
+         }
+         finally
+         {
+            ambientScope.Dispose();
+         }
+
+         return ValueTask.CompletedTask;
+      }
+
+      return AwaitRecordAsync(recordTask, ambientScope);
    }
 
-   private static async ValueTask AwaitRecordAsync(ValueTask<AuditRecord> task)
-      => await task.ConfigureAwait(false);
+   private static async ValueTask AwaitRecordAsync(ValueTask<AuditRecord> task, IDisposable ambientScope)
+   {
+      using (ambientScope)
+      {
+         _ = await task.ConfigureAwait(false);
+      }
+   }
 
    private static void WriteFields(
       ref AuditExtraFieldsWriter fields,
@@ -206,7 +282,8 @@ internal static class AuditStageRecorder
          fields.Add("correlationId", auditEvent.CorrelationId);
       }
 
-      if (!string.IsNullOrEmpty(auditEvent.PipelineContext.Principal.TenantId))
+      if (auditEvent.PipelineContext.IsAuthenticated
+         && !string.IsNullOrEmpty(auditEvent.PipelineContext.Principal.TenantId))
       {
          fields.Add("tenantId", auditEvent.PipelineContext.Principal.TenantId);
       }

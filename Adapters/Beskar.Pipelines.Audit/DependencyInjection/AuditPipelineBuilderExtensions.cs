@@ -24,6 +24,7 @@ public static class AuditPipelineBuilderExtensions
          configure?.Invoke(options);
 
          builder.Services.Replace(ServiceDescriptor.Singleton(options));
+         builder.Services.TryAddScoped<AuditRecorderRegistrationGuard>();
          builder.Services.TryAddSingleton(typeof(AuditAuthorizationStage<,>));
          builder.Services.TryAddSingleton(typeof(AuditStage<,>));
          builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IPipelineAuthorizationFailureObserver, AuditAuthorizationFailureObserver>());
@@ -46,6 +47,7 @@ public static class AuditPipelineBuilderExtensions
 
          configure?.Invoke(options);
 
+         builder.Services.RemoveAll<AuditRecorderRegistrationGuard>();
          builder.Services.Replace(ServiceDescriptor.Singleton(options));
          builder.Services.TryAddSingleton(typeof(AuditAuthorizationStage<,>));
          builder.Services.TryAddSingleton(typeof(AuditStage<,>));

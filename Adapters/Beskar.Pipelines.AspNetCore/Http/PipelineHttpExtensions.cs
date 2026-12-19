@@ -50,6 +50,12 @@ public static class PipelineHttpExtensions
          if (result.IsSuccess)
          {
             http.Response.StatusCode = successStatusCode;
+
+            if (successStatusCode is StatusCodes.Status204NoContent or StatusCodes.Status205ResetContent or StatusCodes.Status304NotModified)
+            {
+               return;
+            }
+
             http.Response.ContentType = "application/json; charset=utf-8";
             await JsonSerializer.SerializeAsync(http.Response.Body, result.Value, jsonTypeInfo, ct).ConfigureAwait(false);
             return;
@@ -106,7 +112,9 @@ public static class PipelineHttpExtensions
          http.Response.StatusCode = status;
          http.Response.ContentType = "application/json; charset=utf-8";
 
-         if (error.RetryAfterSeconds is > 0 && !http.Response.Headers.ContainsKey("Retry-After"))
+         if (error.RetryAfterSeconds is > 0
+            && status is StatusCodes.Status429TooManyRequests or StatusCodes.Status503ServiceUnavailable
+            && !http.Response.Headers.ContainsKey("Retry-After"))
          {
             http.Response.Headers.RetryAfter = error.RetryAfterSeconds.Value.ToString(CultureInfo.InvariantCulture);
          }
@@ -139,11 +147,16 @@ public static class PipelineHttpExtensions
          ArgumentNullException.ThrowIfNull(stream);
          ArgumentNullException.ThrowIfNull(jsonTypeInfo);
 
+         if (http.Response.HasStarted)
+         {
+            return;
+         }
+
          var normalizedEventName = string.IsNullOrWhiteSpace(eventName) ? "message" : eventName;
 
-         if (normalizedEventName.AsSpan().IndexOfAny('\r', '\n') >= 0)
+         if (normalizedEventName.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0)
          {
-            throw new ArgumentException("SSE event name cannot contain carriage return or newline characters.", nameof(eventName));
+            throw new ArgumentException("SSE event name cannot contain carriage return, newline, or null characters.", nameof(eventName));
          }
 
          http.Response.StatusCode = StatusCodes.Status200OK;
@@ -152,7 +165,12 @@ public static class PipelineHttpExtensions
 
          var eventNameBytes = Encoding.UTF8.GetBytes(normalizedEventName);
          var writer = http.Response.BodyWriter;
-         using var jsonWriter = new Utf8JsonWriter(writer);
+         var writerOptions = new JsonWriterOptions
+         {
+            Indented = false,
+            Encoder = jsonTypeInfo.Options.Encoder
+         };
+         using var jsonWriter = new Utf8JsonWriter(writer, writerOptions);
          var wroteAnyFrame = false;
 
          try
@@ -212,7 +230,13 @@ public static class PipelineHttpExtensions
                   ctx.RequestServices = services;
                }
 
-               observer.OnException(ex, requestName ?? ctx.RequestName, ctx);
+               try
+               {
+                  observer.OnException(ex, requestName ?? ctx.RequestName, ctx);
+               }
+               catch
+               {
+               }
             }
 
             if (!wroteAnyFrame && !http.Response.HasStarted)

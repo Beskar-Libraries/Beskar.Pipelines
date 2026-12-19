@@ -63,11 +63,27 @@ public sealed class FeatureGateStage<TRequest, TResponse> : IPipelineStage<TRequ
       for (var i = 0; i < _gates.Length; i++)
       {
          var gate = _gates[i];
-         var effectiveContext = CanEvaluateWithoutContext(snapshot, gate.FlagKey)
+         var usedEmptyFastPath = CanEvaluateWithoutContext(snapshot, gate.FlagKey);
+         var effectiveContext = usedEmptyFastPath
             ? FlagContext.Empty
             : (flagContext ??= BuildFlagContext(request, context));
 
          var evaluation = _evaluator.EvaluateBool(gate.FlagKey, gate.DefaultValue, effectiveContext);
+
+         if (usedEmptyFastPath)
+         {
+            var postSnapshot = _evaluator.GetSnapshot();
+
+            if (!ReferenceEquals(postSnapshot, snapshot)
+               && (postSnapshot is null
+                  || postSnapshot.Version != snapshot!.Version
+                  || !CanEvaluateWithoutContext(postSnapshot, gate.FlagKey)))
+            {
+               snapshot = postSnapshot;
+               effectiveContext = flagContext ??= BuildFlagContext(request, context);
+               evaluation = _evaluator.EvaluateBool(gate.FlagKey, gate.DefaultValue, effectiveContext);
+            }
+         }
 
          if (!evaluation.Value)
          {
@@ -78,7 +94,17 @@ public sealed class FeatureGateStage<TRequest, TResponse> : IPipelineStage<TRequ
                context.Transport.SetResponseMetadata(_options.BlockedReasonHeaderName, evaluation.Reason.ToFastString());
             }
 
-            _options.OnGateBlocked?.Invoke(gate.FlagKey, evaluation, context);
+            if (_options.OnGateBlocked is { } onGateBlocked)
+            {
+               try
+               {
+                  onGateBlocked(gate.FlagKey, evaluation, context);
+               }
+               catch
+               {
+                  // ignored
+               }
+            }
 
             var message = _localizer.GetString(context.Language, gate.ErrorCode);
             var error = new PipelineError(gate.ErrorKind, gate.ErrorCode, message, gate.RetryAfterSeconds);
@@ -142,7 +168,16 @@ public sealed class FeatureGateStage<TRequest, TResponse> : IPipelineStage<TRequ
             ? (attr.RetryAfterSeconds > 0 ? attr.RetryAfterSeconds : null)
             : (options.DefaultRetryAfterSeconds is > 0 ? options.DefaultRetryAfterSeconds : null);
 
-         resolved[i] = new ResolvedFeatureGate(attr.FlagKey, attr.DefaultValue, code, kind, retryAfter);
+         resolved[i] = new ResolvedFeatureGate(attr.FlagKey, attr.Order, attr.DefaultValue, code, kind, retryAfter);
+      }
+
+      if (resolved.Length > 1)
+      {
+         Array.Sort(resolved, static (a, b) =>
+         {
+            var cmp = a.Order.CompareTo(b.Order);
+            return cmp != 0 ? cmp : string.CompareOrdinal(a.FlagKey, b.FlagKey);
+         });
       }
 
       return resolved;

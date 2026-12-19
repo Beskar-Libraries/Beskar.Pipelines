@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -12,9 +13,18 @@ namespace Beskar.Pipelines.AspNetCore.Http;
 /// </summary>
 public static class PipelineHttpBindingHelper
 {
+   private const NumberStyles DecimalStyles =
+      NumberStyles.AllowLeadingWhite
+      | NumberStyles.AllowTrailingWhite
+      | NumberStyles.AllowLeadingSign
+      | NumberStyles.AllowDecimalPoint;
+
    /// <summary>Extracts a raw string from route values.</summary>
-   public static bool TryGetRouteString(HttpContext http, string name, out string? value)
+   public static bool TryGetRouteString(HttpContext http, string name, [NotNullWhen(true)] out string? value)
    {
+      ArgumentNullException.ThrowIfNull(http);
+      ArgumentException.ThrowIfNullOrEmpty(name);
+
       if (http.Request.RouteValues.TryGetValue(name, out var raw) && raw is not null)
       {
          value = Convert.ToString(raw, CultureInfo.InvariantCulture);
@@ -26,8 +36,11 @@ public static class PipelineHttpBindingHelper
    }
 
    /// <summary>Extracts a raw string from query parameters.</summary>
-   public static bool TryGetQueryString(HttpContext http, string name, out string? value)
+   public static bool TryGetQueryString(HttpContext http, string name, [NotNullWhen(true)] out string? value)
    {
+      ArgumentNullException.ThrowIfNull(http);
+      ArgumentException.ThrowIfNullOrEmpty(name);
+
       if (http.Request.Query.TryGetValue(name, out var values) && values.Count > 0)
       {
          value = values[0];
@@ -39,8 +52,11 @@ public static class PipelineHttpBindingHelper
    }
 
    /// <summary>Extracts a raw string from request headers.</summary>
-   public static bool TryGetHeaderString(HttpContext http, string name, out string? value)
+   public static bool TryGetHeaderString(HttpContext http, string name, [NotNullWhen(true)] out string? value)
    {
+      ArgumentNullException.ThrowIfNull(http);
+      ArgumentException.ThrowIfNullOrEmpty(name);
+
       if (http.Request.Headers.TryGetValue(name, out var values) && values.Count > 0)
       {
          value = values.Count == 1 ? values[0] : values.ToString();
@@ -52,12 +68,20 @@ public static class PipelineHttpBindingHelper
    }
 
    /// <summary>Extracts a raw string from request cookies.</summary>
-   public static bool TryGetCookieString(HttpContext http, string name, out string? value)
-      => http.Request.Cookies.TryGetValue(name, out value);
+   public static bool TryGetCookieString(HttpContext http, string name, [NotNullWhen(true)] out string? value)
+   {
+      ArgumentNullException.ThrowIfNull(http);
+      ArgumentException.ThrowIfNullOrEmpty(name);
+
+      return http.Request.Cookies.TryGetValue(name, out value);
+   }
 
    /// <summary>Extracts a raw string from a parsed HTTP form collection.</summary>
-   public static bool TryGetFormString(IFormCollection form, string name, out string? value)
+   public static bool TryGetFormString(IFormCollection form, string name, [NotNullWhen(true)] out string? value)
    {
+      ArgumentNullException.ThrowIfNull(form);
+      ArgumentException.ThrowIfNullOrEmpty(name);
+
       if (form.TryGetValue(name, out var values) && values.Count > 0)
       {
          value = values.Count == 1 ? values[0] : values.ToString();
@@ -97,9 +121,9 @@ public static class PipelineHttpBindingHelper
       return false;
    }
 
-   /// <summary>Parses a <see cref="decimal"/> using <see cref="CultureInfo.InvariantCulture"/>.</summary>
+   /// <summary>Parses a <see cref="decimal"/> using <see cref="CultureInfo.InvariantCulture"/> without thousands separators.</summary>
    public static bool TryParseDecimal(string? raw, out decimal value)
-      => decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out value);
+      => decimal.TryParse(raw, DecimalStyles, CultureInfo.InvariantCulture, out value);
 
    /// <summary>Parses a <see cref="DateTimeOffset"/> using <see cref="CultureInfo.InvariantCulture"/> and ISO-8601 round-trip semantics.</summary>
    public static bool TryParseDateTimeOffset(string? raw, out DateTimeOffset value)
@@ -116,7 +140,16 @@ public static class PipelineHttpBindingHelper
    /// <summary>Parses a defined <typeparamref name="TEnum"/> value case-insensitively without accepting undefined integer values.</summary>
    public static bool TryParseEnum<TEnum>(string? raw, out TEnum value)
       where TEnum : struct, Enum
-      => Enum.TryParse(raw, ignoreCase: true, out value) && Enum.IsDefined(value);
+   {
+      if (Enum.TryParse(raw, ignoreCase: true, out TEnum parsed) && Enum.IsDefined(parsed))
+      {
+         value = parsed;
+         return true;
+      }
+
+      value = default;
+      return false;
+   }
 
    /// <summary>Resolves a source-generated <see cref="JsonTypeInfo{T}"/> from <paramref name="context"/> with a clear error when unregistered.</summary>
    public static JsonTypeInfo<T> GetRequiredTypeInfo<T>(JsonSerializerContext context)
@@ -157,11 +190,11 @@ public static class PipelineHttpBindingHelper
       {
          return (false, default!, PipelineError.Validation("http.invalid_json", "Request body contains invalid JSON."));
       }
-      catch (BadHttpRequestException)
+      catch (BadHttpRequestException) when (!ct.IsCancellationRequested)
       {
          return (false, default!, PipelineError.Validation("http.invalid_body", "Request body could not be read or exceeded size limits."));
       }
-      catch (IOException)
+      catch (IOException) when (!ct.IsCancellationRequested)
       {
          return (false, default!, PipelineError.Validation("http.invalid_body", "Request body stream ended unexpectedly."));
       }
@@ -186,11 +219,11 @@ public static class PipelineHttpBindingHelper
       {
          return (false, null, PipelineError.Validation("http.invalid_form", "Request body contains malformed form data."));
       }
-      catch (BadHttpRequestException)
+      catch (BadHttpRequestException) when (!ct.IsCancellationRequested)
       {
          return (false, null, PipelineError.Validation("http.invalid_form", "Request form body could not be read or exceeded size limits."));
       }
-      catch (IOException)
+      catch (IOException) when (!ct.IsCancellationRequested)
       {
          return (false, null, PipelineError.Validation("http.invalid_form", "Request form stream ended unexpectedly."));
       }

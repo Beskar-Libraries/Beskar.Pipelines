@@ -75,21 +75,21 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
       where TNext : struct, IPipelineNext<TRequest, TResponse>
    {
       var startTimestamp = _timeProvider.GetTimestamp();
+      TResponse response;
 
       try
       {
-         var response = await next.InvokeAsync(request, context, ct).ConfigureAwait(false);
-         var durationMs = _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds;
-
-         if (response is IPipelineResultInspectable inspectable && inspectable.TryGetError(out var error))
+         response = await next.InvokeAsync(request, context, ct).ConfigureAwait(false);
+      }
+      catch (OperationCanceledException oce) when (ct.IsCancellationRequested)
+      {
+         if (_metadata.RecordExceptions)
          {
-            if (_metadata.RecordFailures)
-            {
-               if (error.Kind is PipelineErrorKind.Unauthorized or PipelineErrorKind.Forbidden)
-               {
-                  context.SetItem(AuditStageRecorder.AuthFailureRecordedKey, true);
-               }
+            var durationMs = _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds;
+            var severity = _options.CancellationSeverity ?? _options.UnhandledExceptionSeverity;
 
+            try
+            {
                await AuditStageRecorder.RecordExecutionAsync(
                   request,
                   AuditTypeMetadataCache<TRequest>.RequestTypeName,
@@ -97,34 +97,22 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
                   _options,
                   _directRecorder,
                   _scopeFactory,
+                  _timeProvider,
                   context,
-                  PipelineAuditOutcome.Failed,
-                  _options.FailureSeverity,
+                  PipelineAuditOutcome.Exception,
+                  severity,
                   durationMs,
-                  error,
-                  exception: null,
+                  error: null,
+                  exception: oce,
                   ct).ConfigureAwait(false);
             }
-         }
-         else
-         {
-            await AuditStageRecorder.RecordExecutionAsync(
-               request,
-               AuditTypeMetadataCache<TRequest>.RequestTypeName,
-               _metadata,
-               _options,
-               _directRecorder,
-               _scopeFactory,
-               context,
-               PipelineAuditOutcome.Succeeded,
-               _metadata.SuccessSeverity,
-               durationMs,
-               error: null,
-               exception: null,
-               ct).ConfigureAwait(false);
+            catch (Exception auditEx)
+            {
+               throw new AggregateException("Audited request was canceled and compliance audit recording also failed.", oce, auditEx);
+            }
          }
 
-         return response;
+         throw;
       }
       catch (Exception ex)
       {
@@ -132,6 +120,44 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
          {
             var durationMs = _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds;
 
+            try
+            {
+               await AuditStageRecorder.RecordExecutionAsync(
+                  request,
+                  AuditTypeMetadataCache<TRequest>.RequestTypeName,
+                  _metadata,
+                  _options,
+                  _directRecorder,
+                  _scopeFactory,
+                  _timeProvider,
+                  context,
+                  PipelineAuditOutcome.Exception,
+                  _options.UnhandledExceptionSeverity,
+                  durationMs,
+                  error: null,
+                  exception: ex,
+                  ct).ConfigureAwait(false);
+            }
+            catch (Exception auditEx)
+            {
+               throw new AggregateException("Audited handler threw an exception and compliance audit recording also failed.", ex, auditEx);
+            }
+         }
+
+         throw;
+      }
+
+      var completedDurationMs = _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
+      if (response is IPipelineResultInspectable inspectable && inspectable.TryGetError(out var error))
+      {
+         if (_metadata.RecordFailures)
+         {
+            if (error.Kind is PipelineErrorKind.Unauthorized or PipelineErrorKind.Forbidden)
+            {
+               context.SetItem(AuditStageRecorder.AuthFailureRecordedKey, true);
+            }
+
             await AuditStageRecorder.RecordExecutionAsync(
                request,
                AuditTypeMetadataCache<TRequest>.RequestTypeName,
@@ -139,16 +165,35 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
                _options,
                _directRecorder,
                _scopeFactory,
+               _timeProvider,
                context,
-               PipelineAuditOutcome.Exception,
-               _options.UnhandledExceptionSeverity,
-               durationMs,
-               error: null,
-               exception: ex,
+               PipelineAuditOutcome.Failed,
+               _options.FailureSeverity,
+               completedDurationMs,
+               error,
+               exception: null,
                ct).ConfigureAwait(false);
          }
-
-         throw;
       }
+      else
+      {
+         await AuditStageRecorder.RecordExecutionAsync(
+            request,
+            AuditTypeMetadataCache<TRequest>.RequestTypeName,
+            _metadata,
+            _options,
+            _directRecorder,
+            _scopeFactory,
+            _timeProvider,
+            context,
+            PipelineAuditOutcome.Succeeded,
+            _metadata.SuccessSeverity,
+            completedDurationMs,
+            error: null,
+            exception: null,
+            ct).ConfigureAwait(false);
+      }
+
+      return response;
    }
 }

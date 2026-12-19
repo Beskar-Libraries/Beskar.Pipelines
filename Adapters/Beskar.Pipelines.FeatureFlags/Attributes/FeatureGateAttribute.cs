@@ -22,6 +22,9 @@ public sealed class FeatureGateAttribute : Attribute
    /// <summary>Boolean feature flag key evaluated against <c>IFlagEvaluator</c>.</summary>
    public string FlagKey { get; }
 
+   /// <summary>Deterministic evaluation priority when multiple <see cref="FeatureGateAttribute"/> attributes are applied (lower values run first; ties break alphabetically by <see cref="FlagKey"/>).</summary>
+   public int Order { get; set; }
+
    /// <summary>Fallback boolean value used if <see cref="FlagKey"/> is not defined in the store (defaults to <see langword="false"/>, failing closed).</summary>
    public bool DefaultValue { get; set; }
 

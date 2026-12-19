@@ -12,16 +12,19 @@ internal sealed class AuditAuthorizationFailureObserver : IPipelineAuthorization
    private readonly IAuditRecorder? _directRecorder;
    private readonly IServiceScopeFactory? _scopeFactory;
    private readonly PipelineAuditOptions _options;
+   private readonly TimeProvider _timeProvider;
 
    public AuditAuthorizationFailureObserver(
       IServiceScopeFactory scopeFactory,
-      PipelineAuditOptions? options = null)
+      PipelineAuditOptions? options = null,
+      TimeProvider? timeProvider = null)
    {
       ArgumentNullException.ThrowIfNull(scopeFactory);
 
       _options = options ?? new PipelineAuditOptions();
       _directRecorder = _options.DirectRecorder;
       _scopeFactory = _directRecorder is null ? scopeFactory : null;
+      _timeProvider = timeProvider ?? TimeProvider.System;
    }
 
    public ValueTask OnAuthorizationFailedAsync<TRequest>(
@@ -54,6 +57,7 @@ internal sealed class AuditAuthorizationFailureObserver : IPipelineAuthorization
          _options,
          _directRecorder,
          _scopeFactory,
+         _timeProvider,
          context,
          PipelineAuditOutcome.Failed,
          _options.AuthorizationFailureSeverity,

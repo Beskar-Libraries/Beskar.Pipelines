@@ -1,3 +1,4 @@
+using System.Buffers;
 using Beskar.FeatureFlags.Contracts.Models;
 using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Models;
@@ -11,6 +12,11 @@ public sealed class PipelineFeatureFlagOptions
 {
    /// <summary>Maximum permitted character length for client-supplied app version metadata values.</summary>
    public const int MaxAppVersionLength = 64;
+
+   private static readonly SearchValues<char> AllowedHeaderNameChars =
+      SearchValues.Create("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+
+   private string _blockedReasonHeaderName = "X-Feature-Gate-Reason";
 
    /// <summary>Optional deployment environment populated on <see cref="FlagContext.Environment"/> (for example, <c>prod</c> or <c>staging</c>).</summary>
    public string? Environment { get; set; }
@@ -45,7 +51,19 @@ public sealed class PipelineFeatureFlagOptions
    public bool WriteBlockedReasonHeader { get; set; }
 
    /// <summary>Response metadata/header name used when <see cref="WriteBlockedReasonHeader"/> is enabled.</summary>
-   public string BlockedReasonHeaderName { get; set; } = "X-Feature-Gate-Reason";
+   public string BlockedReasonHeaderName
+   {
+      get => _blockedReasonHeaderName;
+      set
+      {
+         if (!string.IsNullOrEmpty(value) && value.AsSpan().ContainsAnyExcept(AllowedHeaderNameChars))
+         {
+            throw new ArgumentException("Header name contains invalid RFC 9110 token characters.", nameof(value));
+         }
+
+         _blockedReasonHeaderName = value ?? string.Empty;
+      }
+   }
 
    /// <summary>Optional custom enricher transforming the projected <see cref="FlagContext"/> before flag evaluation.</summary>
    public Func<PipelineContext, FlagContext, FlagContext>? ContextEnricher { get; set; }

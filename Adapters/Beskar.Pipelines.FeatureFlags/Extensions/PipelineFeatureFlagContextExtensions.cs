@@ -25,7 +25,7 @@ public static class PipelineFeatureFlagContextExtensions
 
          var principal = context.Principal;
          var userId = principal.IsAuthenticated && !string.IsNullOrEmpty(principal.UserId) ? principal.UserId : null;
-         var tenantId = !string.IsNullOrEmpty(principal.TenantId) ? principal.TenantId : null;
+         var tenantId = principal.IsAuthenticated && !string.IsNullOrEmpty(principal.TenantId) ? principal.TenantId : null;
          var sessionId = principal.IsAuthenticated && !string.IsNullOrEmpty(principal.TokenId)
             ? principal.TokenId
             : (options?.UseCorrelationIdAsAnonymousSessionId == true && !string.IsNullOrEmpty(context.CorrelationId)

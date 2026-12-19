@@ -10,7 +10,7 @@ namespace Beskar.Pipelines.AspNetCore.Transport;
 
 /// <summary>
 /// Poolable, framework-agnostic <see cref="ITransportContext"/>, <see cref="ICookieTransport"/>, <see cref="IInputPipeTransport"/>,
-/// and <see cref="IOutputPipeTransport"/> adapter over raw ASP.NET Core <see cref="HttpContext"/>.
+/// <see cref="IOutputPipeTransport"/>, <see cref="IFormTransport"/>, and <see cref="IHttpRequestMetadata"/> adapter over raw ASP.NET Core <see cref="HttpContext"/>.
 /// Requires zero ASP.NET Core authentication, localization, or rate-limiting middleware.
 /// </summary>
 public sealed class AspNetTransportContext : ITransportContext, ICookieTransport, IInputPipeTransport, IOutputPipeTransport, IFormTransport, IHttpRequestMetadata
@@ -18,6 +18,7 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    private HttpContext? _http;
    private IFormCollection? _form;
    private FormFilePart[]? _formFiles;
+   private long _leaseGeneration;
 
    internal AspNetTransportContext()
    {
@@ -97,7 +98,7 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
             parts[i] = new FormFilePart(
                file.Name,
                file.FileName,
-               file.ContentType ?? "application/octet-stream",
+               string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType,
                file.Length,
                file.OpenReadStream);
          }
@@ -110,6 +111,9 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    /// <inheritdoc />
    public void SetContentType(string contentType)
    {
+      ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
+      ValidateHeaderValue(contentType, nameof(contentType));
+
       var response = Http.Response;
 
       if (!response.HasStarted)
@@ -122,15 +126,29 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    public void Bind(HttpContext httpContext)
    {
       ArgumentNullException.ThrowIfNull(httpContext);
+
+      Interlocked.Increment(ref _leaseGeneration);
       _http = httpContext;
       _form = null;
       _formFiles = null;
+   }
+
+   internal long BindForPool(HttpContext httpContext)
+   {
+      ArgumentNullException.ThrowIfNull(httpContext);
+
+      _http = httpContext;
+      _form = null;
+      _formFiles = null;
+      return Interlocked.Increment(ref _leaseGeneration);
    }
 
    /// <summary>Attaches a parsed <see cref="IFormCollection"/> for <see cref="IFormTransport"/> access during this request.</summary>
    public void BindForm(IFormCollection form)
    {
       ArgumentNullException.ThrowIfNull(form);
+      _ = Http;
+
       _form = form;
       _formFiles = null;
    }
@@ -138,18 +156,20 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    /// <summary>Clears the bound <see cref="HttpContext"/> and form references before returning to the pool.</summary>
    public void Reset()
    {
+      Interlocked.Increment(ref _leaseGeneration);
       _http = null;
       _form = null;
       _formFiles = null;
    }
 
-   internal bool TryResetForPool()
+   internal bool TryClaimReturn(long expectedGeneration)
    {
-      if (Interlocked.Exchange(ref _http, null) is null)
+      if (Interlocked.CompareExchange(ref _leaseGeneration, expectedGeneration + 1, expectedGeneration) != expectedGeneration)
       {
          return false;
       }
 
+      _http = null;
       _form = null;
       _formFiles = null;
       return true;
@@ -171,6 +191,9 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    /// <inheritdoc />
    public void SetResponseMetadata(string key, string value)
    {
+      ValidateHeaderName(key, nameof(key));
+      ValidateHeaderValue(value, nameof(value));
+
       var response = Http.Response;
 
       if (!response.HasStarted)
@@ -245,16 +268,26 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    /// <inheritdoc />
    public void DeleteCookie(string name, string path = "/", string? domain = null)
    {
+      ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+      var effectivePath = string.IsNullOrEmpty(path) ? "/" : path;
+      var requiresSecure = name.StartsWith("__Host-", StringComparison.Ordinal)
+         || name.StartsWith("__Secure-", StringComparison.Ordinal);
+
+      RawHttpCookieFormatter.ValidateCookieSecurityConstraints(
+         name,
+         effectivePath,
+         domain,
+         requiresSecure,
+         CookieSameSite.Unspecified,
+         nameof(name));
+
       var response = Http.Response;
 
       if (response.HasStarted)
       {
          return;
       }
-
-      var effectivePath = string.IsNullOrEmpty(path) ? "/" : path;
-      var requiresSecure = name.StartsWith("__Host-", StringComparison.Ordinal)
-         || name.StartsWith("__Secure-", StringComparison.Ordinal);
 
       var options = new CookieOptions
       {
@@ -269,17 +302,27 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    /// <inheritdoc />
    public void DeleteCookie(string name, in CookieSpec spec)
    {
+      ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+      var effectivePath = string.IsNullOrEmpty(spec.Path) ? "/" : spec.Path;
+      var requiresSecure = spec.Secure
+         || name.StartsWith("__Host-", StringComparison.Ordinal)
+         || name.StartsWith("__Secure-", StringComparison.Ordinal);
+
+      RawHttpCookieFormatter.ValidateCookieSecurityConstraints(
+         name,
+         effectivePath,
+         spec.Domain,
+         requiresSecure,
+         spec.SameSite,
+         nameof(spec));
+
       var response = Http.Response;
 
       if (response.HasStarted)
       {
          return;
       }
-
-      var effectivePath = string.IsNullOrEmpty(spec.Path) ? "/" : spec.Path;
-      var requiresSecure = spec.Secure
-         || name.StartsWith("__Host-", StringComparison.Ordinal)
-         || name.StartsWith("__Secure-", StringComparison.Ordinal);
 
       var options = new CookieOptions
       {
@@ -291,6 +334,33 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
       };
 
       response.Cookies.Delete(name, options);
+   }
+
+   private static void ValidateHeaderName(string name, string paramName)
+   {
+      ArgumentException.ThrowIfNullOrWhiteSpace(name, paramName);
+
+      if (name.AsSpan().ContainsAnyExcept(RawHttpCookieFormatter.AllowedNameChars))
+      {
+         throw new ArgumentException("HTTP header name contains invalid RFC 9110 token characters.", paramName);
+      }
+   }
+
+   private static void ValidateHeaderValue(string value, string paramName)
+   {
+      ArgumentNullException.ThrowIfNull(value, paramName);
+
+      var span = value.AsSpan();
+
+      for (var i = 0; i < span.Length; i++)
+      {
+         var ch = span[i];
+
+         if (ch != '\t' && ch is < '\x20' or > '\x7E')
+         {
+            throw new ArgumentException("HTTP header value contains forbidden control or non-ASCII characters.", paramName);
+         }
+      }
    }
 
    private static SameSiteMode MapSameSite(CookieSameSite sameSite)

@@ -6,22 +6,24 @@ namespace Beskar.Pipelines.AspNetCore.Transport;
 public readonly struct AspNetTransportLease : IDisposable
 {
    private readonly AspNetTransportPool? _pool;
+   private readonly long _generation;
 
-   internal AspNetTransportLease(AspNetTransportPool pool, AspNetTransportContext transport)
+   internal AspNetTransportLease(AspNetTransportPool pool, AspNetTransportContext transport, long generation)
    {
       _pool = pool;
       Transport = transport;
+      _generation = generation;
    }
 
    /// <summary>Rented transport adapter.</summary>
    public AspNetTransportContext Transport { get; }
 
-   /// <summary>Returns the transport adapter to its pool.</summary>
+   /// <summary>Returns the transport adapter to its pool if this lease still owns the active generation.</summary>
    public void Dispose()
    {
       if (_pool is not null && Transport is not null)
       {
-         _pool.Return(Transport);
+         _pool.Return(Transport, _generation);
       }
    }
 }
