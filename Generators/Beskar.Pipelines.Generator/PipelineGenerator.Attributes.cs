@@ -45,6 +45,7 @@ public sealed partial class PipelineGenerator
    private const string PipelineHandlerAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineHandlerAttribute";
    private const string PipelineModuleAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineModuleAttribute";
    private const string ExportPipelineStageAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.ExportPipelineStageAttribute";
+   private const string SpanParsableInterfaceMetadata = "System.ISpanParsable`1";
 
    private static readonly string[] UnsupportedStreamAttributeMetadataNames =
    [
@@ -84,23 +85,43 @@ public sealed partial class PipelineGenerator
       globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Included,
       typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
       genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters,
-      miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+      miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes
+         | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier
+         | SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers);
 
    private static readonly SymbolDisplayFormat GlobalOpenTypeNameFormat = new(
       globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Included,
       typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
-      genericsOptions: SymbolDisplayGenericsOptions.None);
+      genericsOptions: SymbolDisplayGenericsOptions.None,
+      miscellaneousOptions: SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers);
 
    private static string GetMetadataName(INamedTypeSymbol symbol)
    {
       var original = symbol.OriginalDefinition;
-      var ns = original.ContainingNamespace is { IsGlobalNamespace: false }
+
+      if (original.ContainingType is null)
+      {
+         var ns = original.ContainingNamespace is { IsGlobalNamespace: false }
+            ? original.ContainingNamespace.ToDisplayString() + "."
+            : string.Empty;
+
+         return original.Arity > 0
+            ? ns + original.Name + "`" + original.Arity
+            : ns + original.Name;
+      }
+
+      var parts = new Stack<string>();
+
+      for (var current = original; current is not null; current = current.ContainingType)
+      {
+         parts.Push(current.Arity > 0 ? current.Name + "`" + current.Arity : current.Name);
+      }
+
+      var rootNs = original.ContainingNamespace is { IsGlobalNamespace: false }
          ? original.ContainingNamespace.ToDisplayString() + "."
          : string.Empty;
 
-      return original.Arity > 0
-         ? ns + original.Name + "`" + original.Arity
-         : ns + original.Name;
+      return rootNs + string.Join("+", parts);
    }
 
    private static bool HasMetadataName(INamedTypeSymbol? symbol, string metadataName)

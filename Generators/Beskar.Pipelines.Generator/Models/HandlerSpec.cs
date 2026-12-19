@@ -1,4 +1,3 @@
-using Beskar.Pipelines.Generator.Helpers.Diagnostics;
 using Beskar.Pipelines.Generator.Helpers.Memory;
 
 namespace Beskar.Pipelines.Generator.Models;
@@ -14,6 +13,8 @@ internal readonly record struct HandlerSpec(
    string ResponseDisplayName,
    bool ResponseImplementsFailureFactory,
    bool ResponseImplementsResultInspectable,
+   TypeTraitsSpec RequestTraits,
+   TypeTraitsSpec ResponseTraits,
    string PipelineName,
    bool IsRawPipeline,
    bool AllowAnonymous,
@@ -28,4 +29,4 @@ internal readonly record struct HandlerSpec(
    RetryMetadataSpec Retry,
    int? TimeoutMilliseconds,
    HttpEndpointSpec HttpEndpoint,
-   LocationSpec? Location);
+   bool HasInvalidHttpBinding);

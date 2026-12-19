@@ -1,3 +1,4 @@
+using Beskar.Pipelines.Generator.Helpers.Memory;
 using Microsoft.CodeAnalysis;
 
 namespace Beskar.Pipelines.Generator.Helpers.Diagnostics;
@@ -9,8 +10,13 @@ internal static class SourceProductionContextExtensions
       public void DispatchDiagnostics<T>(
          Dictionary<string, DiagnosticDescriptor> descriptors,
          MaybeSpec<T> maybeSpec)
+         => context.DispatchDiagnostics(descriptors, maybeSpec.Diagnostics);
+
+      public void DispatchDiagnostics(
+         Dictionary<string, DiagnosticDescriptor> descriptors,
+         SequenceArray<DiagnosticSpec> diagnosticsSpec)
       {
-         var diagnostics = maybeSpec.Diagnostics.Array;
+         var diagnostics = diagnosticsSpec.Array;
 
          if (diagnostics.Length == 0)
          {
@@ -27,7 +33,7 @@ internal static class SourceProductionContextExtensions
             }
 
             var rawArgs = spec.Arguments.Array;
-            var args = rawArgs.Length == 0 ? Array.Empty<object>() : new object[rawArgs.Length];
+            var args = rawArgs.Length == 0 ? [] : new object[rawArgs.Length];
 
             for (var j = 0; j < rawArgs.Length; j++)
             {

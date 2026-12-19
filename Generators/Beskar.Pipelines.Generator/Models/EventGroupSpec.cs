@@ -5,4 +5,4 @@ namespace Beskar.Pipelines.Generator.Models;
 internal readonly record struct EventGroupSpec(
    string EventTypeGlobalName,
    string? DistributedTopic,
-   SequenceArray<string> HandlerTypeGlobalNames);
+   SequenceArray<EventHandlerRegistrationSpec> Handlers);

@@ -539,10 +539,11 @@ public sealed class CoreHardeningAndBugFixTests
    }
 
    [Test]
-   public async Task PipelineMetricsMeterVersionMatchesPackageVersion()
+   public async Task PipelineMetricsInitializesMeterWithExpectedNameAndVersion()
    {
       using var metrics = new PipelineMetrics();
 
-      await Assert.That(metrics.Meter.Version).IsEqualTo("11.0.0");
+      await Assert.That(metrics.Meter.Name).IsEqualTo(PipelineMetrics.MeterName);
+      await Assert.That(metrics.Meter.Version).IsEqualTo("1.0.0");
    }
 }

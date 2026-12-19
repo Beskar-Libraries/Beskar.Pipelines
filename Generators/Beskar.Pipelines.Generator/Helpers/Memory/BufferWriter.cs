@@ -105,6 +105,11 @@ internal ref struct BufferWriter<T>
    {
       ThrowIfDisposed();
 
+      if (length < 0)
+      {
+         throw new ArgumentOutOfRangeException(nameof(length), "Length cannot be negative.");
+      }
+
       var start = _position;
       var freeCapacity = _span.Length - _position;
 
@@ -146,11 +151,19 @@ internal ref struct BufferWriter<T>
    private void Resize(int requestedSize)
    {
       var currentLength = _isGrown ? _memoryOwner.Length : _initialSpanOwner.Length;
+      var minRequired = (long)currentLength + requestedSize;
+
+      if (minRequired > int.MaxValue - 1)
+      {
+         throw new OutOfMemoryException("Buffer capacity overflow.");
+      }
+
       int newSize;
 
       if (!_isGrown && _initialMinGrowCapacity >= requestedSize)
       {
-         newSize = currentLength + _initialMinGrowCapacity;
+         var candidate = (long)currentLength + _initialMinGrowCapacity;
+         newSize = (int)Math.Min(candidate, (long)int.MaxValue - 1);
       }
       else
       {
@@ -160,7 +173,16 @@ internal ref struct BufferWriter<T>
       }
 
       var newOwner = new MemoryOwner<T>(newSize);
-      _span.Slice(0, _position).CopyTo(newOwner.Span);
+
+      try
+      {
+         _span.Slice(0, _position).CopyTo(newOwner.Span);
+      }
+      catch
+      {
+         newOwner.Dispose();
+         throw;
+      }
 
       if (_isGrown)
       {

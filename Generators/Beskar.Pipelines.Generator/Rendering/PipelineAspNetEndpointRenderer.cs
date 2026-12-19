@@ -2,6 +2,7 @@ using System.Globalization;
 using Beskar.Pipelines.Generator.Helpers.Code;
 using Beskar.Pipelines.Generator.Models;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Beskar.Pipelines.Generator.Rendering;
 
@@ -86,7 +87,7 @@ internal sealed class PipelineAspNetEndpointRenderer(
             RegisterJsonType(handlers[i].RequestTypeGlobalName, jsonTypeVars, jsonTypeOrder);
          }
 
-         if (ep.ResponseMode == 0 && !(ep.ResponseIsPipelineResult && ep.ResponseIsPipelineUnit))
+         if (NeedsResponseJsonTypeInfo(in ep))
          {
             RegisterJsonType(ep.ResponseInnerTypeGlobalName, jsonTypeVars, jsonTypeOrder);
          }
@@ -155,7 +156,7 @@ internal sealed class PipelineAspNetEndpointRenderer(
       writer.CloseBody();
 
       writer.WriteLine();
-      writer.WriteLine("internal static class GeneratedPipelineEndpointRouteBuilderExtensions");
+      writer.WriteLineInterpolated($"internal static class {prefix}GeneratedPipelineEndpointRouteBuilderExtensions");
       writer.OpenBody();
 
       writer.WriteLine("extension(IEndpointRouteBuilder endpoints)");
@@ -168,6 +169,26 @@ internal sealed class PipelineAspNetEndpointRenderer(
 
       writer.CloseBody();
       writer.CloseBody();
+   }
+
+   private static bool NeedsResponseJsonTypeInfo(in HttpEndpointSpec ep)
+   {
+      if (ep.ResponseMode != 0 || ep.ResponseIsPipelineUnit)
+      {
+         return false;
+      }
+
+      if (!ep.ResponseIsPipelineResult)
+      {
+         var status = ep.SuccessStatusCode > 0 ? ep.SuccessStatusCode : 200;
+
+         if (status is 204 or 205 or 304)
+         {
+            return false;
+         }
+      }
+
+      return true;
    }
 
    private static void EmitHandlerEndpoint(
@@ -304,13 +325,40 @@ internal sealed class PipelineAspNetEndpointRenderer(
          var respJsonVar = jsonTypeVars[ep.ResponseInnerTypeGlobalName];
          writer.WriteLineInterpolated($"await http.WritePipelineResultAsync(result, {respJsonVar}, {status}, ct).ConfigureAwait(false);");
       }
+      else if (ep.ResponseIsPipelineUnit)
+      {
+         var status = (ep.SuccessStatusCode > 0 ? ep.SuccessStatusCode : 204).ToString(CultureInfo.InvariantCulture);
+         writer.WriteLine("_ = result;");
+         writer.WriteLine();
+         writer.WriteLine("if (!http.Response.HasStarted)");
+         writer.OpenBody();
+         writer.WriteLineInterpolated($"http.Response.StatusCode = {status};");
+         writer.CloseBody();
+      }
       else
       {
-         var status = (ep.SuccessStatusCode > 0 ? ep.SuccessStatusCode : 200).ToString(CultureInfo.InvariantCulture);
-         var respJsonVar = jsonTypeVars[ep.ResponseInnerTypeGlobalName];
-         writer.WriteLineInterpolated($"http.Response.StatusCode = {status};");
-         writer.WriteLine("http.Response.ContentType = \"application/json; charset=utf-8\";");
-         writer.WriteLineInterpolated($"await JsonSerializer.SerializeAsync(http.Response.Body, result, {respJsonVar}, ct).ConfigureAwait(false);");
+         var statusValue = ep.SuccessStatusCode > 0 ? ep.SuccessStatusCode : 200;
+         var status = statusValue.ToString(CultureInfo.InvariantCulture);
+
+         if (statusValue is 204 or 205 or 304)
+         {
+            writer.WriteLine("_ = result;");
+            writer.WriteLine();
+            writer.WriteLine("if (!http.Response.HasStarted)");
+            writer.OpenBody();
+            writer.WriteLineInterpolated($"http.Response.StatusCode = {status};");
+            writer.CloseBody();
+         }
+         else
+         {
+            var respJsonVar = jsonTypeVars[ep.ResponseInnerTypeGlobalName];
+            writer.WriteLine("if (!http.Response.HasStarted)");
+            writer.OpenBody();
+            writer.WriteLineInterpolated($"http.Response.StatusCode = {status};");
+            writer.WriteLine("http.Response.ContentType = \"application/json; charset=utf-8\";");
+            writer.WriteLineInterpolated($"await JsonSerializer.SerializeAsync(http.Response.Body, result, {respJsonVar}, ct).ConfigureAwait(false);");
+            writer.CloseBody();
+         }
       }
    }
 
@@ -480,7 +528,8 @@ internal sealed class PipelineAspNetEndpointRenderer(
                for (var i = 0; i < boundIndices.Count; i++)
                {
                   var idx = boundIndices[i];
-                  assignments[i] = $"{parameters[idx].PropertyName} = __p_{idx.ToString(CultureInfo.InvariantCulture)}";
+                  var propIdent = EscapeIdentifier(parameters[idx].PropertyName);
+                  assignments[i] = $"{propIdent} = __p_{idx.ToString(CultureInfo.InvariantCulture)}";
                }
 
                var assignmentList = string.Join(", ", assignments);
@@ -492,7 +541,8 @@ internal sealed class PipelineAspNetEndpointRenderer(
                {
                   var idx = boundIndices[i];
                   var idxText = idx.ToString(CultureInfo.InvariantCulture);
-                  writer.WriteLineInterpolated($"request.{parameters[idx].PropertyName} = __p_{idxText};");
+                  var propIdent = EscapeIdentifier(parameters[idx].PropertyName);
+                  writer.WriteLineInterpolated($"request.{propIdent} = __p_{idxText};");
                }
             }
          }
@@ -521,7 +571,8 @@ internal sealed class PipelineAspNetEndpointRenderer(
          }
          else if (p.Source != HttpParamSource.Body && p.ScalarKind != HttpScalarKind.Unsupported)
          {
-            initAssignments.Add($"{p.PropertyName} = __p_{idxText}");
+            var propIdent = EscapeIdentifier(p.PropertyName);
+            initAssignments.Add($"{propIdent} = __p_{idxText}");
          }
       }
 
@@ -568,7 +619,6 @@ internal sealed class PipelineAspNetEndpointRenderer(
          return;
       }
 
-      var parserMethod = GetParserMethodName(in param);
       var csharpType = GetScalarTypeName(in param);
 
       if (param.IsNullable)
@@ -577,7 +627,8 @@ internal sealed class PipelineAspNetEndpointRenderer(
          writer.WriteLine();
          writer.WriteLineInterpolated($"if (PipelineHttpBindingHelper.{getterMethod}({getterTarget}, \"{wireLit}\", out var __raw_{idx}) && !string.IsNullOrEmpty(__raw_{idx}))");
          writer.OpenBody();
-         writer.WriteLineInterpolated($"if (!PipelineHttpBindingHelper.{parserMethod}(__raw_{idx}, out var __parsed_{idx}))");
+         var parseExpr = BuildParseExpression(in param, $"__raw_{idx}", $"out var __parsed_{idx}", $"__parsed_{idx}");
+         writer.WriteLineInterpolated($"if (!({parseExpr}))");
          writer.OpenBody();
          writer.WriteLineInterpolated($"await http.WritePipelineErrorAsync(PipelineHttpBindingHelper.CreateBindingError(\"{sourceLabel}\", \"{wireLit}\"), ct).ConfigureAwait(false);");
          writer.WriteLine("return;");
@@ -594,7 +645,8 @@ internal sealed class PipelineAspNetEndpointRenderer(
          writer.WriteLine();
          writer.WriteLineInterpolated($"if (PipelineHttpBindingHelper.{getterMethod}({getterTarget}, \"{wireLit}\", out var __raw_{idx}) && !string.IsNullOrEmpty(__raw_{idx}))");
          writer.OpenBody();
-         writer.WriteLineInterpolated($"if (!PipelineHttpBindingHelper.{parserMethod}(__raw_{idx}, out __p_{idx}))");
+         var parseExpr = BuildParseExpression(in param, $"__raw_{idx}", $"out __p_{idx}", $"__p_{idx}");
+         writer.WriteLineInterpolated($"if (!({parseExpr}))");
          writer.OpenBody();
          writer.WriteLineInterpolated($"await http.WritePipelineErrorAsync(PipelineHttpBindingHelper.CreateBindingError(\"{sourceLabel}\", \"{wireLit}\"), ct).ConfigureAwait(false);");
          writer.WriteLine("return;");
@@ -603,15 +655,37 @@ internal sealed class PipelineAspNetEndpointRenderer(
          return;
       }
 
+      var requiredParseExpr = BuildParseExpression(in param, $"__raw_{idx}", $"out var __p_{idx}", $"__p_{idx}");
       writer.WriteLineInterpolated($"if (!PipelineHttpBindingHelper.{getterMethod}({getterTarget}, \"{wireLit}\", out var __raw_{idx})");
       writer.UpIndent();
-      writer.WriteLineInterpolated($"|| !PipelineHttpBindingHelper.{parserMethod}(__raw_{idx}, out var __p_{idx}))");
+      writer.WriteLineInterpolated($"|| !({requiredParseExpr}))");
       writer.DownIndent();
       writer.OpenBody();
       writer.WriteLineInterpolated($"await http.WritePipelineErrorAsync(PipelineHttpBindingHelper.CreateBindingError(\"{sourceLabel}\", \"{wireLit}\"), ct).ConfigureAwait(false);");
       writer.WriteLine("return;");
       writer.CloseBody();
    }
+
+   private static string BuildParseExpression(in HttpParamSpec param, string rawVar, string outArg, string valueVar)
+   {
+      if (param.ScalarKind == HttpScalarKind.Single)
+      {
+         return $"float.TryParse({rawVar}.AsSpan(), global::System.Globalization.NumberStyles.Float, global::System.Globalization.CultureInfo.InvariantCulture, {outArg}) && float.IsFinite({valueVar})";
+      }
+
+      if (param.ScalarKind == HttpScalarKind.SpanParsable)
+      {
+         return $"{param.TypeGlobalName}.TryParse({rawVar}.AsSpan(), global::System.Globalization.CultureInfo.InvariantCulture, {outArg})";
+      }
+
+      var parserMethod = GetParserMethodName(in param);
+      return $"PipelineHttpBindingHelper.{parserMethod}({rawVar}, {outArg})";
+   }
+
+   private static string EscapeIdentifier(string identifier)
+      => SyntaxFacts.GetKeywordKind(identifier) != SyntaxKind.None
+         ? "@" + identifier
+         : identifier;
 
    private static void RegisterJsonType(
       string typeGlobal,
@@ -729,10 +803,12 @@ internal sealed class PipelineAspNetEndpointRenderer(
          HttpScalarKind.Guid => "global::System.Guid",
          HttpScalarKind.Double => "double",
          HttpScalarKind.Decimal => "decimal",
+         HttpScalarKind.Single => "float",
          HttpScalarKind.DateTimeOffset => "global::System.DateTimeOffset",
          HttpScalarKind.DateOnly => "global::System.DateOnly",
          HttpScalarKind.TimeOnly => "global::System.TimeOnly",
          HttpScalarKind.Enum => param.TypeGlobalName,
+         HttpScalarKind.SpanParsable => param.TypeGlobalName,
          _ => "string"
       };
 }

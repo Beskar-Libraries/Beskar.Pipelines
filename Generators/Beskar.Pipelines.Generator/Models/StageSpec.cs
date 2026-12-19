@@ -15,4 +15,6 @@ internal readonly record struct StageSpec(
    SequenceArray<string> Pipelines,
    SequenceArray<string> ExcludedPipelines,
    bool IsBuiltIn,
-   HandlerLifetimeKind Lifetime = HandlerLifetimeKind.Singleton);
+   HandlerLifetimeKind Lifetime = HandlerLifetimeKind.Singleton,
+   TypeConstraintSpec RequestConstraints = default,
+   TypeConstraintSpec ResponseConstraints = default);

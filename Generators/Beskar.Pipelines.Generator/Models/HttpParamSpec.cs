@@ -10,4 +10,6 @@ internal readonly record struct HttpParamSpec(
    bool IsNullable,
    bool HasDefaultValue,
    string DefaultLiteral,
-   bool IsConstructorParameter);
+   bool IsConstructorParameter,
+   bool CanAssignAfterConstruction = true,
+   bool CanAssignInWithExpression = true);

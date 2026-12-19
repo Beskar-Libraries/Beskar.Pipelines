@@ -23,18 +23,30 @@ public sealed partial class PipelineGenerator : IIncrementalGenerator
             predicate: static (node, _) => IsCandidateNode(node),
             transform: static (ctx, ct) => TransformCandidate(ctx, ct))
          .Where(static item => item.HasValue)
-         .Select(static (item, _) => item!.Value)
+         .Select(static (item, _) => item!.Value);
+
+      var discoveredCode = discovered
+         .Select(static (item, _) => item.Code)
          .Collect();
 
       var compilationInfo = context.CompilationProvider
          .Select(static (compilation, ct) => DiscoverCompilationInfo(compilation, ct));
 
-      var assemblyModel = discovered
-         .Combine(compilationInfo)
+      var compilationCodeInfo = compilationInfo
+         .Select(static (info, _) => info.Code);
+
+      var assemblyModel = discoveredCode
+         .Combine(compilationCodeInfo)
          .Select(static (pair, ct) => BuildAssemblySpec(pair.Left, pair.Right, ct))
          .WithTrackingName("AssemblyModel");
 
-      context.RegisterSourceOutput(assemblyModel, static (spc, maybeSpec) => Render(spc, maybeSpec));
+      var diagnosticsModel = discovered
+         .Collect()
+         .Combine(compilationInfo)
+         .Select(static (pair, ct) => BuildDiagnostics(pair.Left, pair.Right, ct));
+
+      context.RegisterSourceOutput(assemblyModel, static (spc, spec) => RenderSources(spc, spec));
+      context.RegisterSourceOutput(diagnosticsModel, static (spc, diagnostics) => RenderDiagnostics(spc, diagnostics));
    }
 
    internal static string EscapeString(string value)

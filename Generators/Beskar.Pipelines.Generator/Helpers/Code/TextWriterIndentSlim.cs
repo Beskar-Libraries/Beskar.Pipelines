@@ -42,6 +42,11 @@ internal ref struct TextWriterIndentSlim
       char newLineChar = DefaultNewLine,
       int initialMinGrowCapacity = 1024)
    {
+      if (indentSize < 0)
+      {
+         throw new ArgumentOutOfRangeException(nameof(indentSize), "Indent size cannot be negative.");
+      }
+
       NewLineCharacter = newLineChar;
       IndentCharacter = indentChar;
       IndentSize = indentSize;
@@ -97,6 +102,11 @@ internal ref struct TextWriterIndentSlim
    [MethodImpl(MethodImplOptions.AggressiveInlining)]
    public void WriteText(scoped ReadOnlySpan<char> text)
    {
+      if (text.IsEmpty)
+      {
+         return;
+      }
+
       AddIndentOnDemand();
       _buffer.Write(text);
    }

@@ -1,4 +1,5 @@
 using Beskar.Pipelines.Generator.Helpers.Diagnostics;
+using Beskar.Pipelines.Generator.Helpers.Memory;
 using Beskar.Pipelines.Generator.Models;
 using Beskar.Pipelines.Generator.Rendering;
 using Microsoft.CodeAnalysis;
@@ -7,10 +8,11 @@ namespace Beskar.Pipelines.Generator;
 
 public sealed partial class PipelineGenerator
 {
-   private static void Render(SourceProductionContext context, MaybeSpec<PipelineAssemblySpec> maybeSpec)
-   {
-      context.DispatchDiagnostics(DiagnosticDescriptors, maybeSpec);
+   private static void RenderDiagnostics(SourceProductionContext context, SequenceArray<DiagnosticSpec> diagnostics)
+      => context.DispatchDiagnostics(DiagnosticDescriptors, diagnostics);
 
+   private static void RenderSources(SourceProductionContext context, PipelineAssemblySpec? maybeSpec)
+   {
       if (!maybeSpec.HasValue)
       {
          return;

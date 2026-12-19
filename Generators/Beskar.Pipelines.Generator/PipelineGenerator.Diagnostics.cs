@@ -54,6 +54,14 @@ public sealed partial class PipelineGenerator
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true);
 
+   private static readonly DiagnosticDescriptor InvalidHttpEndpointBindingRule = new(
+      id: "BP0007",
+      title: "Invalid [HttpEndpoint] parameter or body binding",
+      messageFormat: "HTTP endpoint request '{0}' has an invalid binding configuration: {1}",
+      category: DiagnosticCategory,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true);
+
    private static readonly Dictionary<string, DiagnosticDescriptor> DiagnosticDescriptors = new(StringComparer.Ordinal)
    {
       [DuplicateHandlerRule.Id] = DuplicateHandlerRule,
@@ -61,6 +69,7 @@ public sealed partial class PipelineGenerator
       [InvalidHandlerDeclarationRule.Id] = InvalidHandlerDeclarationRule,
       [MissingResponseContractRule.Id] = MissingResponseContractRule,
       [UnsafeResponseCacheKeyRule.Id] = UnsafeResponseCacheKeyRule,
-      [UnsupportedStreamControlRule.Id] = UnsupportedStreamControlRule
+      [UnsupportedStreamControlRule.Id] = UnsupportedStreamControlRule,
+      [InvalidHttpEndpointBindingRule.Id] = InvalidHttpEndpointBindingRule
    };
 }

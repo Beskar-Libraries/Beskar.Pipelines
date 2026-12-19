@@ -13,5 +13,7 @@ internal enum HttpScalarKind : byte
    DateOnly = 8,
    TimeOnly = 9,
    Enum = 10,
+   Single = 11,
+   SpanParsable = 12,
    Unsupported = 255
 }
