@@ -1,10 +1,9 @@
-using System.Reflection;
 using BenchmarkDotNet.Attributes;
 using Beskar.Pipelines.AspNetCore.Http;
 using Beskar.Pipelines.Benchmarks.Requests;
-using Beskar.Pipelines.Contracts.Attributes;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.DependencyInjection;
+using Beskar.Pipelines.Localization;
 using Beskar.Pipelines.Transports;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,13 +14,15 @@ namespace Beskar.Pipelines.Benchmarks.Suites;
 [ShortRunJob]
 public class PipelineComparisonBenchmarks
 {
+   private static readonly string[] SupportedLanguages = ["en", "de", "es"];
+
    private ServiceProvider _provider = null!;
    private IServiceScope _scope = null!;
    private IPipelineDispatcher _dispatcher = null!;
    private InMemoryTransportContext _publicTransport = null!;
    private InMemoryTransportContext _idempotentTransport = null!;
    private DefaultHttpContext _httpContext = null!;
-   private Func<object, Dictionary<string, object>, Task<object>>[] _reflectionStages = null!;
+   private Func<BenchPingQuery, Dictionary<string, object?>, Func<Task<int>>, Task<int>>[] _delegateBehaviors = null!;
 
    [GlobalSetup]
    public void Setup()
@@ -30,7 +31,7 @@ public class PipelineComparisonBenchmarks
 
       services
          .AddBeskarPipelines()
-         .UseLocalization(o => o.SupportedLanguages = ["en", "de", "es"])
+         .UseLocalization(o => o.SupportedLanguages = SupportedLanguages)
          .AddGeneratedPipelineHandlers();
 
       _provider = services.BuildServiceProvider();
@@ -50,18 +51,18 @@ public class PipelineComparisonBenchmarks
       _httpContext.Request.Headers["X-Correlation-Id"] = "corr-http-1";
       _httpContext.Request.Headers["Accept-Language"] = "de-DE";
 
-      _reflectionStages =
+      _delegateBehaviors =
       [
-         async (req, items) =>
+         (_, items, next) =>
          {
-            items["corr"] = "corr-cmp-1";
-            return await Task.FromResult(req).ConfigureAwait(false);
+            items["corr"] = _publicTransport.CorrelationId;
+            return next();
          },
-         async (req, items) =>
+         (_, items, next) =>
          {
-            _ = req.GetType().GetCustomAttribute<AuthorizeAttribute>();
-            items["lang"] = "de";
-            return await Task.FromResult(req).ConfigureAwait(false);
+            _publicTransport.TryGetMetadata("Accept-Language", out var header);
+            items["lang"] = AcceptLanguageParser.Negotiate(header, SupportedLanguages) ?? "en";
+            return next();
          }
       ];
    }
@@ -69,13 +70,13 @@ public class PipelineComparisonBenchmarks
    [GlobalCleanup]
    public void Cleanup()
    {
-      _scope.Dispose();
-      _provider.Dispose();
+      _scope?.Dispose();
+      _provider?.Dispose();
    }
 
    [Benchmark(Baseline = true)]
-   public int ClassicReflectionDelegatePipeline()
-      => ExecuteReflectionPipelineAsync(new BenchPingQuery(41)).GetAwaiter().GetResult();
+   public int ClassicDelegateChainPipeline()
+      => ExecuteDelegatePipelineAsync(new BenchPingQuery(41)).GetAwaiter().GetResult();
 
    [Benchmark]
    public int BeskarCompiledStructPipeline()
@@ -96,23 +97,18 @@ public class PipelineComparisonBenchmarks
       return _dispatcher.SendAsync(new BenchPingQuery(41), lease.Transport).GetAwaiter().GetResult();
    }
 
-   private async Task<int> ExecuteReflectionPipelineAsync(object boxedRequest)
+   private Task<int> ExecuteDelegatePipelineAsync(BenchPingQuery request)
    {
-      var items = new Dictionary<string, object>(4, StringComparer.Ordinal);
-      Func<Task<object>> next = () => Task.FromResult<object>(((BenchPingQuery)boxedRequest).Id + 1);
+      var items = new Dictionary<string, object?>(4, StringComparer.Ordinal);
+      Func<Task<int>> next = () => Task.FromResult(request.Id + 1);
 
-      for (var i = _reflectionStages.Length - 1; i >= 0; i--)
+      for (var i = _delegateBehaviors.Length - 1; i >= 0; i--)
       {
-         var stage = _reflectionStages[i];
+         var behavior = _delegateBehaviors[i];
          var currentNext = next;
-         next = async () =>
-         {
-            await stage(boxedRequest, items).ConfigureAwait(false);
-            return await currentNext().ConfigureAwait(false);
-         };
+         next = () => behavior(request, items, currentNext);
       }
 
-      var result = await next().ConfigureAwait(false);
-      return (int)result;
+      return next();
    }
 }

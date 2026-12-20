@@ -39,8 +39,10 @@ public sealed class StageCombinationsAndOrderingTests
       await Assert.That(badValidation.Error.Kind).IsEqualTo(PipelineErrorKind.Validation);
       await Assert.That(handler.Calls).IsEqualTo(0);
 
+      handler.FailNextCall = true;
+
       var failResult = await dispatcher.SendAsync(
-         new TestFullComboCommand(10, ShouldFail: true),
+         new TestFullComboCommand(10),
          new InMemoryTransportContext().WithMetadata("Authorization", $"Bearer {adminToken}"));
 
       await Assert.That(failResult.Error.Kind).IsEqualTo(PipelineErrorKind.Conflict);
@@ -55,6 +57,8 @@ public sealed class StageCombinationsAndOrderingTests
 
       await Assert.That(okResult.IsSuccess).IsTrue();
       await Assert.That(okResult.Value).IsEqualTo(12);
+      await Assert.That(handler.Calls).IsEqualTo(2);
+      await Assert.That(okTransport.ResponseMetadata["X-Cache"]).IsEqualTo("MISS");
       await Assert.That(trace.Events.SequenceEqual(["outer:before", "non-public-stage", "inner:before", "handler", "inner:after", "outer:after"])).IsTrue();
    }
 

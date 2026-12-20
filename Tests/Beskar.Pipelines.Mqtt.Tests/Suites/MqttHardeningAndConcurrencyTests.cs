@@ -955,6 +955,105 @@ public sealed class MqttHardeningAndConcurrencyTests
       await Assert.That(MqttPipelineSignature.VerifySignature("a\0b".AsSpan(), "p"u8, sig, key)).IsFalse();
    }
 
+   [Test]
+   public async Task RevocationSyncWithRetainRevocationsFalsePropagatesLiveWithoutHydratingLateJoiners()
+   {
+      var clock = new MqttTestClock();
+      var endPoint = new MemoryEndPoint($"beskar-pipe-noretain-{Guid.NewGuid():N}");
+
+      var broker = MqttServerFactory.CreateBuilder()
+         .UseMemory(endPoint)
+         .WithDefaultClientIdGenerator()
+         .Build();
+
+      bool? observedRetain = null;
+      using var interceptor = broker.Events.OnPublishIntercept.Add((ctx, _) =>
+      {
+         if (ctx.PublishMessage.Topic.StartsWith("beskar/noretain/revocations/", StringComparison.Ordinal))
+         {
+            observedRetain = ctx.PublishMessage.Retain;
+         }
+
+         return ValueTask.CompletedTask;
+      });
+
+      await broker.StartAsync();
+
+      var clientA = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
+      var clientB = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
+      var clientC = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
+
+      await clientA.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("nr-a").WithProtocolVersion(MqttProtocolVersion.V50).Build());
+      await clientB.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("nr-b").WithProtocolVersion(MqttProtocolVersion.V50).Build());
+
+      try
+      {
+         var storeB = new SignalingTokenRevocationStore(clock);
+
+         await using var syncA = new MqttTokenRevocationSync(
+            clientA,
+            options: new MqttPipelineOptions
+            {
+               NodeId = "nr-node-a",
+               TopicPrefix = "beskar/noretain",
+               RetainRevocations = false
+            },
+            timeProvider: clock);
+
+         await using var syncB = new MqttTokenRevocationSync(
+            clientB,
+            innerStore: storeB,
+            options: new MqttPipelineOptions
+            {
+               NodeId = "nr-node-b",
+               TopicPrefix = "beskar/noretain",
+               RetainRevocations = false
+            },
+            timeProvider: clock);
+
+         await syncA.StartAsync();
+         await syncB.StartAsync();
+
+         await syncA.RevokeAndPublishAsync("tok-ephemeral-1", clock.GetUtcNow().AddHours(1));
+         await storeB.WaitForRevokedAsync("tok-ephemeral-1", TimeSpan.FromSeconds(5));
+
+         await Assert.That(observedRetain).IsFalse();
+         await Assert.That(syncB.IsRevoked("tok-ephemeral-1")).IsTrue();
+
+         await clientC.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("nr-c").WithProtocolVersion(MqttProtocolVersion.V50).Build());
+         var storeC = new SignalingTokenRevocationStore(clock);
+
+         await using var syncC = new MqttTokenRevocationSync(
+            clientC,
+            innerStore: storeC,
+            options: new MqttPipelineOptions
+            {
+               NodeId = "nr-node-c",
+               TopicPrefix = "beskar/noretain",
+               RetainRevocations = false
+            },
+            timeProvider: clock);
+
+         await syncC.StartAsync();
+         await syncA.RevokeAndPublishAsync("tok-barrier", clock.GetUtcNow().AddHours(1));
+         await storeC.WaitForRevokedAsync("tok-barrier", TimeSpan.FromSeconds(5));
+
+         await Assert.That(syncC.IsRevoked("tok-barrier")).IsTrue();
+         await Assert.That(syncC.IsRevoked("tok-ephemeral-1")).IsFalse();
+      }
+      finally
+      {
+         if (clientC.IsConnected)
+         {
+            await clientC.DisconnectAsync(new DisconnectOptions());
+         }
+
+         await clientB.DisconnectAsync(new DisconnectOptions());
+         await clientA.DisconnectAsync(new DisconnectOptions());
+         await broker.StopAsync();
+      }
+   }
+
    private static PublishOptions BuildSignedEvent(
       byte[] topicUtf8,
       byte[] payload,

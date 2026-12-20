@@ -187,7 +187,8 @@ public sealed class StageBehaviorMatricesTests
    public async Task RateLimitStagePartitionByPrincipalVsRemoteAddressMatrix(
       [Matrix(true, false)] bool partitionByPrincipal,
       [Matrix(true, false)] bool authenticated,
-      [Matrix(true, false)] bool sameSecondIdentity)
+      [Matrix(true, false)] bool sameIp,
+      [Matrix(true, false)] bool samePrincipal)
    {
       var clock = new ManualTimeProvider();
       var limiter = new FixedWindowRateLimiter(clock);
@@ -209,20 +210,21 @@ public sealed class StageBehaviorMatricesTests
       var r1 = await stage.ExecuteAsync(new TestProtectedCommand(1), ctx1, next, CancellationToken.None);
       await Assert.That(r1.IsSuccess).IsTrue();
 
-      var t2 = new InMemoryTransportContext(remoteAddress: sameSecondIdentity ? "10.1.1.1" : "10.1.1.2");
+      var t2 = new InMemoryTransportContext(remoteAddress: sameIp ? "10.1.1.1" : "10.1.1.2");
       var ctx2 = new PipelineContext();
       ctx2.Initialize(t2, 0);
       ctx2.RateLimitPolicy = policy;
 
       if (authenticated)
       {
-         var secondUser = sameSecondIdentity ? "u-1" : "u-2";
+         var secondUser = samePrincipal ? "u-1" : "u-2";
          ctx2.Principal = new PipelinePrincipal(secondUser, "B", "t-1", [], [], clock.GetUtcNow().AddHours(1));
       }
 
       var r2 = await stage.ExecuteAsync(new TestProtectedCommand(2), ctx2, next, CancellationToken.None);
+      var expectLimited = (partitionByPrincipal && authenticated) ? samePrincipal : sameIp;
 
-      if (sameSecondIdentity)
+      if (expectLimited)
       {
          await Assert.That(r2.Error.Kind).IsEqualTo(PipelineErrorKind.RateLimited);
          await Assert.That(t2.ResponseMetadata.ContainsKey("Retry-After")).IsTrue();

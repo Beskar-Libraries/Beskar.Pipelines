@@ -10,7 +10,7 @@ This document defines the mandatory coding style, performance, and architecture 
 ## Indentation & Spacing
 * **3-Space Indentation**: Always use exactly **3 spaces** for indentation across C# files and generated source output. Never use tabs or 4 spaces.
 * **Line Endings**: Use LF (`\n`), UTF-8 without BOM, no trailing whitespace, and a final trailing newline (as enforced by `.editorconfig`).
-* **Clean Vertical Spacing & Logical Blocks (No Code Blobs)**: Give code clean visual breathing room by separating distinct conceptual sections with a single blank line — never stack unrelated operations into a dense wall of code:
+* **Clean Vertical Spacing & Logical Blocks (No Code Blobs)**: Give code clean visual breathing room by separating distinct conceptual sections with a single blank line; never stack unrelated operations into a dense wall of code:
    * **General Methods**: Separate guard/validation checks, setup/arrange, distinct processing phases, control-flow blocks (`if`/`for`/`foreach`/`switch`/`try`), cleanup, and `return` statements with a single blank line.
    * **Fluent & Declarative Builders**: In DI registrations and builder chains, separate each distinct concern with a blank line.
    * **Consistent Rhythm**: Use a single blank line between groups (never multiple consecutive blank lines) and avoid leading/trailing blank lines directly inside `{` or `}`.
@@ -49,6 +49,6 @@ This document defines the mandatory coding style, performance, and architecture 
 
 ## Testing Guidelines
 * **Framework**: Use `TUnit` on `Microsoft.Testing.Platform`.
-* **Deterministic Tests**: Always keep tests 100% deterministic — use injected `TimeProvider` / fake clocks, fixed seeds, explicit synchronization barriers, and ephemeral ports rather than wall-clock sleeps.
+* **Deterministic Tests**: Always keep tests 100% deterministic; use injected `TimeProvider` / fake clocks, fixed seeds, explicit synchronization barriers, and ephemeral ports rather than wall-clock sleeps.
 * **Test Naming without Underscores**: Test method names must **not** contain underscores (`_`). Use PascalCase.
 * **Zero Comments in Tests**: Test files must not contain any inline, block, or XML comments.

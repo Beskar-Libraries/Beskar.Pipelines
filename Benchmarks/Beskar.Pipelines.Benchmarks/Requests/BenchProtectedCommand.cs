@@ -6,7 +6,7 @@ namespace Beskar.Pipelines.Benchmarks.Requests;
 
 [Authorize(Roles = ["admin"])]
 [ConcurrencyLimit("bench-conc", 1024)]
-[RateLimit("bench-rate", 1_000_000_000, 3600)]
+[RateLimit("bench-rate", int.MaxValue, 3600)]
 public readonly record struct BenchProtectedCommand(int Value)
    : ICommand<PipelineResult<int>>, IValidatable
 {

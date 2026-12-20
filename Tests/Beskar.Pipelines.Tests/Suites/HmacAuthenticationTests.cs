@@ -133,7 +133,7 @@ public sealed class HmacAuthenticationTests
          },
          clock);
 
-      var tokens = new string[8];
+      var tokens = new string[300];
 
       for (var i = 0; i < tokens.Length; i++)
       {
@@ -147,6 +147,11 @@ public sealed class HmacAuthenticationTests
 
          await Assert.That(auth.TryAuthenticate(tokens[i], out _)).IsTrue();
       }
+
+      await Assert.That(auth.TryAuthenticate(tokens[0], out var firstReverified)).IsTrue();
+      await Assert.That(firstReverified!.UserId).IsEqualTo("u-0");
+      await Assert.That(auth.TryAuthenticate(tokens[299], out var lastReverified)).IsTrue();
+      await Assert.That(lastReverified!.UserId).IsEqualTo("u-299");
 
       auth.Dispose();
 

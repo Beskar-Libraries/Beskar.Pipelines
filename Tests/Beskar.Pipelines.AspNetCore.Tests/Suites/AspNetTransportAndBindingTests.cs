@@ -118,6 +118,32 @@ public sealed class AspNetTransportAndBindingTests
       await Assert.That(sseText).IsEqualTo("event: tick\ndata: 10\n\nevent: tick\ndata: 20\n\n");
    }
 
+   [Test]
+   public async Task RentPipelineTransportBindsHttpContextPropagatesMetadataAndReturnsCleanly()
+   {
+      var http1 = new DefaultHttpContext();
+      http1.Request.Headers["X-Correlation-Id"] = "rent-corr-1";
+      http1.Request.Headers["Accept-Language"] = "de-DE";
+
+      using (var lease = http1.RentPipelineTransport())
+      {
+         await Assert.That(lease.Transport.CorrelationId).IsEqualTo("rent-corr-1");
+         await Assert.That(lease.Transport.TryGetMetadata("Accept-Language", out var lang) && lang == "de-DE").IsTrue();
+         lease.Transport.SetResponseMetadata("X-Test-Rent", "ok");
+      }
+
+      await Assert.That(http1.Response.Headers["X-Test-Rent"].ToString()).IsEqualTo("ok");
+
+      var http2 = new DefaultHttpContext();
+      http2.Request.Headers["X-Correlation-Id"] = "rent-corr-2";
+
+      using (var lease2 = http2.RentPipelineTransport())
+      {
+         await Assert.That(lease2.Transport.CorrelationId).IsEqualTo("rent-corr-2");
+         await Assert.That(lease2.Transport.TryGetMetadata("Accept-Language", out _)).IsFalse();
+      }
+   }
+
    private static async IAsyncEnumerable<int> YieldTwo()
    {
       await Task.Yield();

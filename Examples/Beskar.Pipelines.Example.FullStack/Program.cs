@@ -47,21 +47,24 @@ var broker = MqttServerFactory.CreateBuilder()
    .WithDefaultClientIdGenerator()
    .Build();
 
-await broker.StartAsync();
-
-using var governance = new MqttPipelineServerGovernance(broker, mqttSecret);
-
 var clientA = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
 var clientB = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
 var clientC = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
 var rogueClient = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
 
-await clientA.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("node-a").WithProtocolVersion(MqttProtocolVersion.V50).Build());
-await clientB.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("node-b").WithProtocolVersion(MqttProtocolVersion.V50).Build());
-await rogueClient.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("rogue").WithProtocolVersion(MqttProtocolVersion.V50).Build());
+var brokerStarted = false;
+MqttPipelineServerGovernance? governance = null;
 
 try
 {
+   await broker.StartAsync();
+   brokerStarted = true;
+
+   governance = new MqttPipelineServerGovernance(broker, mqttSecret);
+
+   await clientA.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("node-a").WithProtocolVersion(MqttProtocolVersion.V50).Build());
+   await clientB.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("node-b").WithProtocolVersion(MqttProtocolVersion.V50).Build());
+   await rogueClient.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("rogue").WithProtocolVersion(MqttProtocolVersion.V50).Build());
    await using var nodeA = BuildNode(clientA, "node-a");
    await using var nodeB = BuildNode(clientB, "node-b");
 
@@ -233,10 +236,27 @@ finally
       await clientC.DisconnectAsync(new DisconnectOptions());
    }
 
-   await rogueClient.DisconnectAsync(new DisconnectOptions());
-   await clientB.DisconnectAsync(new DisconnectOptions());
-   await clientA.DisconnectAsync(new DisconnectOptions());
-   await broker.StopAsync();
+   if (rogueClient.IsConnected)
+   {
+      await rogueClient.DisconnectAsync(new DisconnectOptions());
+   }
+
+   if (clientB.IsConnected)
+   {
+      await clientB.DisconnectAsync(new DisconnectOptions());
+   }
+
+   if (clientA.IsConnected)
+   {
+      await clientA.DisconnectAsync(new DisconnectOptions());
+   }
+
+   governance?.Dispose();
+
+   if (brokerStarted)
+   {
+      await broker.StopAsync();
+   }
 }
 
 static ServiceProvider BuildNode(IMqttClient mqttClient, string nodeId)

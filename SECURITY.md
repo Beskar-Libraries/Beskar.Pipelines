@@ -27,7 +27,9 @@ As with all contributions to this project:
 When using **Beskar.Pipelines** in your C# projects, we recommend:
 * Running the source generator within a controlled build environment.
 * Regularly updating to the latest version to receive the most recent security patches.
-* Protecting HMAC token signing secrets and MQTT signing keys using a dedicated KMS or secret vault, and rotating keys periodically via `PreviousSecretKeys`.
+* Using cryptographically random signing secrets of at least 32 bytes stored in a dedicated KMS or secret vault (preferring raw `HmacAuthOptions.SecretKeyBytes` / `MqttPipelineOptions.HmacSecretBytes` to avoid immutable managed string retention).
+* Rotating HMAC session signing keys periodically via `HmacAuthOptions.PreviousSecretKeys` / `PreviousSecretKeyBytes` and MQTT cluster signing keys via `MqttPipelineOptions.PreviousHmacSecrets` / `PreviousHmacSecretBytes` (and `MqttPipelineServerGovernance` rotation overloads).
+* Keeping `HmacAuthOptions.EnforceCookieCsrfProtection = true`, `CookieSpec.Secure = true` over HTTPS, `MqttPipelineOptions.RequireEventReplayHeaders = true`, and `PipelineAuditOptions.FailClosed = true` in production.
 
 ## Code Integrity
 

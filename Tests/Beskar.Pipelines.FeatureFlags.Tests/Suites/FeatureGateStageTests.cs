@@ -231,4 +231,26 @@ public sealed class FeatureGateStageTests
       await Assert.That(enrichedFlagCtx.TryGetAttribute("language", out var lang) && lang.SequenceEqual("en")).IsTrue();
       await Assert.That(enrichedFlagCtx.TryGetAttribute("custom", out var custom) && custom.SequenceEqual("v")).IsTrue();
    }
+
+   [Test]
+   public async Task DefaultRetryAfterSecondsAppliesWhenGateOmitsExplicitRetryAfter()
+   {
+      var services = new ServiceCollection();
+      services.AddBeskarFeatureFlags();
+      services
+         .AddBeskarPipelines()
+         .UseFeatureFlags(o => o.DefaultRetryAfterSeconds = 75)
+         .AddGeneratedPipelineHandlers();
+
+      await using var provider = services.BuildServiceProvider();
+      var store = provider.GetRequiredService<IMutableFlagStore>();
+      await store.SetAsync(FlagDefinition.CreateBoolean("dark.feature", enabled: false));
+
+      await using var scope = provider.CreateAsyncScope();
+      var dispatcher = scope.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
+      var blocked = await dispatcher.SendAsync(new DarkLaunchQuery(), new InMemoryTransportContext());
+
+      await Assert.That(blocked.IsFailure).IsTrue();
+      await Assert.That(blocked.Error.RetryAfterSeconds).IsEqualTo(75);
+   }
 }

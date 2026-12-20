@@ -30,6 +30,8 @@ public sealed class LoginHandler(ITokenAuthenticator authenticator, HmacAuthOpti
 
       var token = authenticator.IssueToken(principal);
 
+      // DEMO ONLY: secure: false allows plain http://127.0.0.1 loopback in --self-test.
+      // In production over HTTPS, always keep secure: true and avoid returning raw session tokens in JSON bodies when using HttpOnly cookies.
       if (context.Transport.TryGetFeature<ICookieTransport>(out var cookies))
       {
          cookies.SetCookie(authOptions.CookieName, token, CookieSpec.SecureSession(TimeSpan.FromHours(2), secure: false));

@@ -7,8 +7,15 @@ public sealed class TestFullComboHandler(StageTraceLog? trace = null)
    : ICommandHandler<TestFullComboCommand, PipelineResult<int>>
 {
    private int _calls;
+   private int _failNextCall;
 
    public int Calls => Volatile.Read(ref _calls);
+
+   public bool FailNextCall
+   {
+      get => Volatile.Read(ref _failNextCall) != 0;
+      set => Volatile.Write(ref _failNextCall, value ? 1 : 0);
+   }
 
    public ValueTask<PipelineResult<int>> HandleAsync(
       TestFullComboCommand command,
@@ -23,7 +30,7 @@ public sealed class TestFullComboHandler(StageTraceLog? trace = null)
          throw new InvalidOperationException("combo-throw");
       }
 
-      if (command.ShouldFail)
+      if (command.ShouldFail || Interlocked.Exchange(ref _failNextCall, 0) != 0)
       {
          return ValueTask.FromResult(PipelineResult<int>.Fail(PipelineError.Conflict("combo.fail", "Failed.")));
       }

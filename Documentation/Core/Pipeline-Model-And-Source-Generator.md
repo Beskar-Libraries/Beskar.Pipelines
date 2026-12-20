@@ -1,6 +1,6 @@
 # Pipeline Model & Source Generator
 
-`Beskar.Pipelines` compiles every handler's stage chain into a sealed struct-continuation executor (`__Exec_N`) at build time - zero runtime reflection, zero delegate chains, and zero overhead for stages a request does not opt into.
+`Beskar.Pipelines` compiles every handler's stage chain into a sealed struct-continuation executor (`__Exec_N`) at build time - zero runtime reflection, zero delegate chains, NativeAOT-safe closed-generic DI registrations, and zero overhead for stages a request does not opt into.
 
 ## Request & Handler Contracts
 
@@ -11,13 +11,20 @@
 | `IStreamQuery<TItem>` | `IStreamQueryHandler<TQuery, TItem>` | `dispatcher.StreamAsync(query, transport, ct)` |
 | `IEvent` | `IEventHandler<TEvent>` (0..N handlers) | `dispatcher.PublishAsync` / `PublishParallelAsync` |
 
-Mark stateless handlers with `[PipelineHandler(ServiceLifetime.Singleton)]` to inject them directly into `__Exec_N` with zero per-call DI lookup (default is `Scoped`).
+* Mark stateless handlers (commands, queries, stream queries, and `IEventHandler<TEvent>`) with `[PipelineHandler(ServiceLifetime.Singleton)]` to inject them directly into compiled executors with zero per-call DI lookup (default is `Scoped`).
+* Nested calls to `dispatcher.SendAsync(innerRequest, context, ct)` automatically save and restore the outer `PipelineContext.RequestName` and all stage policy properties so inner dispatches never corrupt outer retries or auditing.
+
+> [!IMPORTANT]
+> **`IPipelineDispatcher` is `Scoped`.** Outside an ASP.NET Core HTTP request (for example in background workers, CLI apps, or tests with `ValidateScopes = true`), always resolve `IPipelineDispatcher` inside `await using var scope = provider.CreateAsyncScope();`.
+
+> [!WARNING]
+> **`IStreamQuery<TItem>` stage scope:** Stream queries execute **only** `Correlation`, `Language`, and `[Authorize]` (honoring `[AllowAnonymous]`). Outside ASP.NET Core endpoints, unauthorized stream calls throw `PipelineAuthorizationException`. Stream queries do **not** run `IValidatable`, `[RateLimit]`, `[ConcurrencyLimit]`, `[PipelineTimeout]`, `[PipelineRetry]`, `[CacheResponse]`, `[Idempotent]`, `[FeatureGate]`, `[Audited]`, `MetricsStage`, or custom `[PipelineStage]` types; declaring unsupported pipeline controls on an `IStreamQuery<TItem>` fails at compile time with **`BP0006`**.
 
 ## Named, Raw & Custom Pipelines
 
 * `[Pipeline("admin")]` assigns a request to a named pipeline (default `"default"`). Stages restrict scope via `[PipelineStage(order, Pipelines = ["admin"])]` or `ExcludedPipelines = ["public"]`.
 * `[RawPipeline]` strips all default global stages (`Metrics`, `Correlation`, `Language`, `ExceptionHandling`) while still honoring explicitly opted-in attributes/interfaces - useful for ultra-low-latency probes (`~41 ns / 0 B`).
-* `[SkipPipelineStage(typeof(RateLimitStage<,>))]` excludes a single stage for one request at compile time.
+* `[SkipPipelineStage(typeof(RateLimitStage<,>))]` excludes a single stage for one request at compile time and omits its policy setup from the generated dispatch path.
 
 ## Custom Stages & Lifetimes
 
@@ -26,7 +33,7 @@ Declare an open-generic class implementing `IPipelineStage<TRequest, TResponse>`
 * Defaults to `ServiceLifetime.Singleton` (injected into `__Exec_N` with zero per-call DI lookup).
 * Set `Lifetime = ServiceLifetime.Scoped` (or `Transient`) when injecting per-request services such as an EF Core `DbContext` so the stage shares the exact same request scope as the handler.
 * Any stage can also resolve per-request services via `context.RequestServices`.
-* To share custom stages across assemblies in a modular monolith, declare `[assembly: ExportPipelineStage(typeof(MyStage<,>))]` in the defining assembly.
+* To share custom stages across assemblies in a modular monolith, declare `[assembly: ExportPipelineStage(typeof(MyStage<,>))]` in the defining assembly (exported stages must be `public`).
 
 ```csharp
 [assembly: ExportPipelineStage(typeof(DbTransactionStage<,>))]
@@ -62,6 +69,7 @@ Declare an `IEvent` record and implement `IEventHandler<TEvent>` across as many 
 ```csharp
 public sealed record OrderPlacedEvent(string OrderId, string Sku, decimal Total) : IEvent;
 
+[PipelineHandler(ServiceLifetime.Singleton)]
 internal sealed class OrderMetricsHandler : IEventHandler<OrderPlacedEvent>
 {
    public ValueTask HandleAsync(OrderPlacedEvent domainEvent, PipelineContext context, CancellationToken ct)
@@ -86,7 +94,7 @@ var placedEvent = new OrderPlacedEvent(receipt.OrderId, receipt.Sku, receipt.Tot
 // Sequential fan-out to all registered handlers (+ EventBridge if configured):
 await dispatcher.PublishAsync(placedEvent, context, ct).ConfigureAwait(false);
 
-// Concurrent fan-out to all registered handlers at once:
+// Concurrent fan-out to all registered handlers at once (awaits all started tasks even on sync throw):
 await dispatcher.PublishParallelAsync(placedEvent, context, ct).ConfigureAwait(false);
 ```
 
@@ -95,7 +103,7 @@ await dispatcher.PublishParallelAsync(placedEvent, context, ct).ConfigureAwait(f
 
 ## Multi-Assembly Modular Monoliths
 
-Each assembly with handlers emits public, assembly-named extensions alongside its internal `AddGeneratedPipelineHandlers()` / `MapGeneratedPipelineEndpoints()` aliases so a host assembly can compose multiple modules cleanly with zero naming collisions. By default the prefix is sanitized from `<AssemblyName>`, or can be customized via `[assembly: PipelineModule("Orders")]`:
+Each assembly with handlers or exported stages emits public, assembly-named extensions alongside its assembly-prefixed internal aliases (`AddGeneratedPipelineHandlers()` / `MapGeneratedPipelineEndpoints(...)`) so a host assembly can compose multiple modules cleanly even when `InternalsVisibleTo` is enabled. By default the prefix is sanitized from `<AssemblyName>`, or can be customized via `[assembly: PipelineModule("Orders")]`:
 
 ```csharp
 // Optional override inside MyCompany.Platform.Orders.csproj
@@ -113,21 +121,24 @@ app.MapBillingModulePipelineEndpoints(BillingJsonContext.Default);
 ```
 
 * Public commands/queries/stream queries emit `public` `SendAsync`/`StreamAsync` extensions even when their handler classes remain `internal`.
-* Internal requests stay in the assembly's `internal` extension class (no `CS0051`).
+* Internal requests stay in the assembly's prefixed `internal` extension class (no `CS0051` or `InternalsVisibleTo` ambiguity).
 * `dispatcher.PublishAsync` / `PublishParallelAsync` aggregate compile-time `IPipelineEventInvoker<TEvent>` registrations across every loaded assembly and deduplicate `[DistributedEvent]` bridge publishes automatically.
 
 ## Generated Output & Diagnostics
 
 `Beskar.Pipelines.Generator` (`netstandard2.0`, self-contained) emits:
-* `<Assembly>PipelineDispatcherExtensions` (public for public contracts; `GeneratedPipelineDispatcherExtensions` for internal contracts) + compiled struct-continuation executors and `IPipelineEventInvoker<TEvent>` classes.
-* `<Assembly>PipelineBuilderExtensions.Add<Assembly>PipelineHandlers()` + internal `AddGeneratedPipelineHandlers()` alias.
+* `<Assembly>PipelineDispatcherExtensions` (public for public contracts; `<Assembly>InternalPipelineDispatcherExtensions` for internal contracts) + compiled struct-continuation executors and `IPipelineEventInvoker<TEvent>` classes.
+* `<Assembly>PipelineBuilderExtensions.Add<Assembly>PipelineHandlers()` + internal `AddGeneratedPipelineHandlers()` alias, including closed-generic registrations for built-in stages and `PipelineEventDispatch<TEvent>` for NativeAOT compatibility.
 * `<Assembly>PipelineEndpointRouteBuilderExtensions.Map<Assembly>PipelineEndpoints(...)` + internal `MapGeneratedPipelineEndpoints(...)` alias when `Beskar.Pipelines.AspNetCore` is referenced and `[HttpEndpoint]` attributes are present.
 
 | Diagnostic | Meaning |
 | :--- | :--- |
 | `BP0001` | Duplicate command, query, or stream handler registered for the same request type. |
-| `BP0002` | `[PipelineStage]` applied to a type that is abstract, wrong arity, or does not implement `IPipelineStage<,>`. |
-| `BP0003` | Handler class is abstract or open-generic. |
-| `BP0004` | Request opts into a stage whose response constraint (e.g. `IPipelineFailureFactory<T>`) is not satisfied by `TResponse`. |
+| `BP0002` | `[PipelineStage]` or `[ExportPipelineStage]` applied to an invalid, abstract, non-public exported, or wrong-arity type. |
+| `BP0003` | Handler declaration is abstract, open-generic, `struct`, or inaccessible (`file`-local / `private` nested). |
+| `BP0004` | Request opts into a stage whose response or generic constraints (for example `IPipelineFailureFactory<T>`) are not satisfied. |
 | `BP0005` | Cached non-record stateful request lacks `ICacheKeyable` or `override ToString()`, risking cross-request cache collisions. |
-| `BP0006` | `IStreamQuery<T>` declares an unsupported pipeline control (such as `[RateLimit]`, `[ConcurrencyLimit]`, `[Audited]`, `[FeatureGate]`, or `IValidatable`); only `[Authorize]`, `[AllowAnonymous]`, and `[HttpEndpoint]` apply to streams. |
+| `BP0006` | `IStreamQuery<T>` declares an unsupported pipeline control (such as `[RateLimit]`, `[ConcurrencyLimit]`, `[Audited]`, `[FeatureGate]`, or `IValidatable`). |
+| `BP0007` | `[HttpEndpoint]` has an invalid parameter binding, unsupported parameter type, conflicting body mode, or unsettable hybrid target property. |
+
+See [Troubleshooting & NativeAOT](Troubleshooting-And-NativeAOT.md) for detailed resolution guides for each diagnostic.

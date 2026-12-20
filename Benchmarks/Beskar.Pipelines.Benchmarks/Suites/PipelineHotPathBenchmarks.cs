@@ -74,10 +74,14 @@ public class PipelineHotPathBenchmarks
    [GlobalCleanup]
    public void Cleanup()
    {
-      _dispatcher.ReturnContext(_eventContext);
-      _coldAuthenticator.Dispose();
-      _scope.Dispose();
-      _provider.Dispose();
+      if (_dispatcher is not null && _eventContext is not null)
+      {
+         _dispatcher.ReturnContext(_eventContext);
+      }
+
+      _coldAuthenticator?.Dispose();
+      _scope?.Dispose();
+      _provider?.Dispose();
    }
 
    [Benchmark]
@@ -102,7 +106,7 @@ public class PipelineHotPathBenchmarks
 
    [Benchmark]
    public bool RateLimiterTryAcquire()
-      => _rateLimiter.TryAcquire("bench", "u1", 1_000_000_000, 3600, out _, out _);
+      => _rateLimiter.TryAcquire("bench", "u1", int.MaxValue, 3600, out _, out _);
 
    [Benchmark]
    public bool HmacAuthenticateTokenCached()

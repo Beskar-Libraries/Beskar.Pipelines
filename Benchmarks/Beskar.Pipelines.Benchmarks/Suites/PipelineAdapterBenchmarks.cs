@@ -1,3 +1,4 @@
+using System.Globalization;
 using BenchmarkDotNet.Attributes;
 using Beskar.Audit.Contracts.Enums;
 using Beskar.Audit.Contracts.Interfaces;
@@ -83,6 +84,15 @@ public class PipelineAdapterBenchmarks
       _revocationsA = _providerA.GetRequiredService<MqttTokenRevocationSync>();
       _revocationsA.StartAsync().GetAwaiter().GetResult();
 
+      var revocationExpiry = DateTimeOffset.UtcNow.AddHours(1);
+
+      for (var i = 0; i < 100; i++)
+      {
+         _revocationsA.Revoke(string.Create(CultureInfo.InvariantCulture, $"tok-revoked-{i}"), revocationExpiry);
+      }
+
+      _revocationsA.FlushAsync().AsTask().GetAwaiter().GetResult();
+
       var subB = _providerB.GetRequiredService<MqttEventSubscriber>();
       _subHandle = subB.SubscribeAsync<BenchDistributedOrderEvent>(
          "bench/#",
@@ -105,15 +115,37 @@ public class PipelineAdapterBenchmarks
    [GlobalCleanup]
    public void Cleanup()
    {
-      _dispatcherA.ReturnContext(_mqttEventContext);
-      _scopeA.Dispose();
-      _subHandle.DisposeAsync().GetAwaiter().GetResult();
-      _providerB.Dispose();
-      _providerA.Dispose();
-      _clientB.DisconnectAsync(new DisconnectOptions()).GetAwaiter().GetResult();
-      _clientA.DisconnectAsync(new DisconnectOptions()).GetAwaiter().GetResult();
-      _governance.Dispose();
-      _broker.StopAsync().GetAwaiter().GetResult();
+      if (_dispatcherA is not null && _mqttEventContext is not null)
+      {
+         _dispatcherA.ReturnContext(_mqttEventContext);
+      }
+
+      _scopeA?.Dispose();
+
+      if (_subHandle is not null)
+      {
+         _subHandle.DisposeAsync().GetAwaiter().GetResult();
+      }
+
+      _providerB?.Dispose();
+      _providerA?.Dispose();
+
+      if (_clientB is { IsConnected: true })
+      {
+         _clientB.DisconnectAsync(new DisconnectOptions()).GetAwaiter().GetResult();
+      }
+
+      if (_clientA is { IsConnected: true })
+      {
+         _clientA.DisconnectAsync(new DisconnectOptions()).GetAwaiter().GetResult();
+      }
+
+      _governance?.Dispose();
+
+      if (_broker is not null)
+      {
+         _broker.StopAsync().GetAwaiter().GetResult();
+      }
    }
 
    [Benchmark]
@@ -129,8 +161,12 @@ public class PipelineAdapterBenchmarks
       => _dispatcherA.SendAsync(new BenchAuditedCommand(41), _transport).GetAwaiter().GetResult().Value;
 
    [Benchmark]
-   public bool MqttTokenRevocationLocalLookup()
+   public bool MqttTokenRevocationLocalLookupMiss()
       => _revocationsA.IsRevoked("tok-active-session");
+
+   [Benchmark]
+   public bool MqttTokenRevocationLocalLookupHit()
+      => _revocationsA.IsRevoked("tok-revoked-50");
 
    [Benchmark]
    public void MqttSignedDistributedEventEndToEnd()

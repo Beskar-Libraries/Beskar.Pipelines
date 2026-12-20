@@ -36,7 +36,7 @@ builder.Services
    })
    .AddGeneratedPipelineHandlers();
 
-var app = builder.Build();
+await using var app = builder.Build();
 app.MapGeneratedPipelineEndpoints(ExampleJsonContext.Default);
 
 if (!isSelfTest)
@@ -62,21 +62,21 @@ try
    using var handler = new HttpClientHandler { CookieContainer = cookies };
    using var client = new HttpClient(handler) { BaseAddress = new Uri(address) };
 
-   var pingResp = await client.GetAsync("/api/ping");
+   using var pingResp = await client.GetAsync("/api/ping");
    Console.WriteLine($"[1] GET /api/ping -> {(int)pingResp.StatusCode} {await pingResp.Content.ReadAsStringAsync()}");
 
    using var unauthReq = new HttpRequestMessage(HttpMethod.Get, "/api/profile");
    unauthReq.Headers.TryAddWithoutValidation("Accept-Language", "de-DE");
-   var unauthResp = await client.SendAsync(unauthReq);
+   using var unauthResp = await client.SendAsync(unauthReq);
    Console.WriteLine($"[2] GET /api/profile (de-DE, anon) -> {(int)unauthResp.StatusCode} {await unauthResp.Content.ReadAsStringAsync()}");
 
-   var loginResp = await client.PostAsJsonAsync("/api/auth/login", new LoginCommand("din", "beskar-pass"), ExampleJsonContext.Default.LoginCommand);
+   using var loginResp = await client.PostAsJsonAsync("/api/auth/login", new LoginCommand("din", "beskar-pass"), ExampleJsonContext.Default.LoginCommand);
    var serverTiming = loginResp.Headers.TryGetValues("Server-Timing", out var stVals) ? string.Join(",", stVals) : "none";
    Console.WriteLine($"[3] POST /api/auth/login -> {(int)loginResp.StatusCode} (Server-Timing={serverTiming})");
 
    using var profileReq = new HttpRequestMessage(HttpMethod.Get, "/api/profile?includeRoles=true");
    profileReq.Headers.TryAddWithoutValidation("X-Client-App", "beskar-cli");
-   var profileResp = await client.SendAsync(profileReq);
+   using var profileResp = await client.SendAsync(profileReq);
    Console.WriteLine($"[4] GET /api/profile (cookie auth + query/header binding) -> {(int)profileResp.StatusCode} {await profileResp.Content.ReadAsStringAsync()}");
 
    using var orderReq1 = new HttpRequestMessage(HttpMethod.Post, "/api/orders")
@@ -85,7 +85,7 @@ try
    };
 
    orderReq1.Headers.TryAddWithoutValidation("Idempotency-Key", "http-idem-1");
-   var orderResp1 = await client.SendAsync(orderReq1);
+   using var orderResp1 = await client.SendAsync(orderReq1);
    Console.WriteLine($"[5] POST /api/orders -> {(int)orderResp1.StatusCode} {await orderResp1.Content.ReadAsStringAsync()}");
 
    using var orderReq2 = new HttpRequestMessage(HttpMethod.Post, "/api/orders")
@@ -94,12 +94,13 @@ try
    };
 
    orderReq2.Headers.TryAddWithoutValidation("Idempotency-Key", "http-idem-1");
-   var orderResp2 = await client.SendAsync(orderReq2);
+   using var orderResp2 = await client.SendAsync(orderReq2);
    var replayed = orderResp2.Headers.TryGetValues("X-Idempotent-Replay", out var rep) ? string.Join(",", rep) : "false";
    Console.WriteLine($"[6] POST /api/orders (replay) -> {(int)orderResp2.StatusCode} X-Idempotent-Replay={replayed} {await orderResp2.Content.ReadAsStringAsync()}");
 
-   var payload = Encoding.UTF8.GetBytes("Zero-copy Kestrel PipeReader -> PipeWriter binary roundtrip!");
-   var uploadResp = await client.PutAsync("/api/artifacts/blueprint.bin", new ByteArrayContent(payload));
+   var payload = Encoding.UTF8.GetBytes("Streaming Kestrel PipeReader -> PipeWriter binary roundtrip!");
+   using var uploadContent = new ByteArrayContent(payload);
+   using var uploadResp = await client.PutAsync("/api/artifacts/blueprint.bin", uploadContent);
    Console.WriteLine($"[7] PUT /api/artifacts/blueprint.bin -> {(int)uploadResp.StatusCode} {await uploadResp.Content.ReadAsStringAsync()}");
 
    var downloadBytes = await client.GetByteArrayAsync("/api/artifacts/blueprint.bin");
@@ -108,10 +109,10 @@ try
    var sseBody = await client.GetStringAsync("/api/ticks/3");
    Console.WriteLine($"[9] GET /api/ticks/3 (SSE) -> {sseBody.Replace("\n", " | ", StringComparison.Ordinal).Trim()}");
 
-   var logoutResp = await client.PostAsync("/api/auth/logout", content: null);
+   using var logoutResp = await client.PostAsync("/api/auth/logout", content: null);
    Console.WriteLine($"[10] POST /api/auth/logout -> {(int)logoutResp.StatusCode}");
 
-   var postLogout = await client.GetAsync("/api/profile");
+   using var postLogout = await client.GetAsync("/api/profile");
    Console.WriteLine($"[11] GET /api/profile (after logout) -> {(int)postLogout.StatusCode}");
 }
 finally

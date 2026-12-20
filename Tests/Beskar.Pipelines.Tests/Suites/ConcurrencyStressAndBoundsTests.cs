@@ -97,17 +97,24 @@ public sealed class ConcurrencyStressAndBoundsTests
    }
 
    [Test]
-   public async Task ResponseCacheHandlesTypeMismatchSafelyAndTokenRevocationPrunesExpired()
+   public async Task ResponseCacheHandlesTypeMismatchAndEvictionAndTokenRevocationPrunesAndCaps()
    {
       var clock = new ManualTimeProvider();
-      var cache = new InMemoryResponseCache(clock, maxEntries: 16);
+      var cache = new InMemoryResponseCache(clock, maxEntries: 64);
 
       cache.Set("typed-key", "a-string", TimeSpan.FromMinutes(5));
 
       await Assert.That(cache.TryGet<int>("typed-key", out _)).IsFalse();
       await Assert.That(cache.TryGet<string>("typed-key", out var strVal) && strVal == "a-string").IsTrue();
 
-      var revocations = new InMemoryTokenRevocationStore(clock, pruneThreshold: 64);
+      for (var i = 0; i < 90; i++)
+      {
+         cache.Set(string.Create(CultureInfo.InvariantCulture, $"cap-{i}"), i, TimeSpan.FromMinutes(5));
+      }
+
+      await Assert.That(cache.Count).IsLessThanOrEqualTo(64);
+
+      var revocations = new InMemoryTokenRevocationStore(clock, pruneThreshold: 64, maxEntries: 64);
 
       revocations.Revoke("already-expired", clock.GetUtcNow().AddSeconds(-1));
       revocations.Revoke("   ", clock.GetUtcNow().AddHours(1));
@@ -125,6 +132,14 @@ public sealed class ConcurrencyStressAndBoundsTests
 
       await Assert.That(revocations.IsRevoked("exp-0")).IsFalse();
       await Assert.That(revocations.IsRevoked("fresh-trigger")).IsTrue();
+
+      for (var i = 0; i < 90; i++)
+      {
+         revocations.Revoke(string.Create(CultureInfo.InvariantCulture, $"active-{i}"), clock.GetUtcNow().AddMinutes(1 + i));
+      }
+
+      await Assert.That(revocations.Count).IsLessThanOrEqualTo(64);
+      await Assert.That(revocations.IsRevoked("active-89")).IsTrue();
    }
 
    [Test]
