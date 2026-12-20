@@ -121,7 +121,7 @@ app.MapBillingModulePipelineEndpoints(BillingJsonContext.Default);
 ```
 
 * Public commands/queries/stream queries emit `public` `SendAsync`/`StreamAsync` extensions even when their handler classes remain `internal`.
-* Internal requests stay in the assembly's prefixed `internal` extension class (no `CS0051` or `InternalsVisibleTo` ambiguity).
+* Internal requests stay in the assembly's prefixed `internal` extension class (no `CS0051` or `CS0433` collisions). When two handler-bearing assemblies share `InternalsVisibleTo`, call the explicit `Add<Module>PipelineHandlers()` and `Map<Module>PipelineEndpoints(...)` methods rather than the generic `AddGeneratedPipelineHandlers()` / `MapGeneratedPipelineEndpoints(...)` aliases.
 * `dispatcher.PublishAsync` / `PublishParallelAsync` aggregate compile-time `IPipelineEventInvoker<TEvent>` registrations across every loaded assembly and deduplicate `[DistributedEvent]` bridge publishes automatically.
 
 ## Generated Output & Diagnostics

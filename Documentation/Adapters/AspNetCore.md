@@ -92,12 +92,15 @@ Register every JSON request, response, and SSE item type used by `[HttpEndpoint]
 Generated endpoints rent `AspNetTransportContext` from `AspNetTransportPool.Shared` (`168 ns / 0 B` end-to-end) with generation-token ABA lease protection (`AspNetTransportLease`). You can also invoke pipelines manually from Minimal APIs or middleware:
 
 ```csharp
-app.MapGet("/custom/orders/{id:int}", async (int id, HttpContext http, IPipelineDispatcher dispatcher, CancellationToken ct) =>
+app.MapGet("/custom/orders/{id:int}", (RequestDelegate)(async http =>
 {
+   var dispatcher = http.RequestServices.GetRequiredService<IPipelineDispatcher>();
+   var id = int.Parse(http.Request.RouteValues["id"]!.ToString()!, CultureInfo.InvariantCulture);
+
    using var lease = http.RentPipelineTransport();
-   var result = await dispatcher.SendAsync(new GetOrderQuery(id), lease.Transport, ct);
-   await http.WritePipelineResultAsync(result, AppJsonContext.Default.OrderDto, ct: ct);
-});
+   var result = await dispatcher.SendAsync(new GetOrderQuery(id), lease.Transport, http.RequestAborted);
+   await http.WritePipelineResultAsync(result, AppJsonContext.Default.OrderDto, ct: http.RequestAborted);
+}));
 ```
 
 Available `HttpContext` extensions: `ToPipelineTransport()`, `RentPipelineTransport()`, `WritePipelineResultAsync(...)`, `WritePipelineUnitResultAsync(...)`, `WritePipelineErrorAsync(...)`, and `WriteServerSentEventsAsync(...)`.
