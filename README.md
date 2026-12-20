@@ -1,12 +1,30 @@
 <p align="center">
    <img src="https://raw.githubusercontent.com/Beskar-Libraries/Beskar.Pipelines/main/Resources/banner.png" alt="Beskar.Pipelines" width="100%" />
 </p>
-
-Fast, `.NET 11` native, compile-time struct-continuation command, query, streaming, and event pipeline engine built for modern C# with zero-reflection source generation, built-in HMAC-SHA256 auth, localization, rate limiting, idempotency, response caching, resilience, zero-copy `System.IO.Pipelines` streaming, declarative ASP.NET Core endpoints, MQTT v5.0 cluster bridging, `Beskar.Audit` trails, and `Beskar.FeatureFlags` gating. Transport-agnostic and NativeAOT-ready from single binary to multi-node cluster.
-
-[About](#about) | [NuGet Packages](#nuget-packages-overview) | [Quick Start](#quick-start) | [Source Generator](#roslyn-source-generator) | [Stages & Adapters](#stages--adapters-overview) | [Examples](#examples) | [Documentation](#documentation) | [Performance](#performance-benchmarks) | [Changelog](https://github.com/Beskar-Libraries/Beskar.Pipelines/blob/main/CHANGELOG.md)
+<p align="center">
+   Fast, <code>.NET 11</code> native, compile-time struct-continuation command, query, streaming &amp; event pipeline engine.<br/>
+   Built for modern <code>C#</code> with zero-reflection source generation, HMAC-SHA256 auth, localization, rate limiting, idempotency, response caching, resilience, zero-copy <code>System.IO.Pipelines</code> streaming, declarative ASP.NET Core endpoints, MQTT v5.0 cluster bridging, <code>Beskar.Audit</code> trails, and <code>Beskar.FeatureFlags</code> gating.<br/>
+   Transport-agnostic and NativeAOT-ready from single binary to multi-node cluster.<br/><br/>
+   <a href="#about">About</a>
+   ·
+   <a href="#nuget-packages-overview">NuGet Packages</a>
+   ·
+   <a href="#quick-start">Quick Start</a>
+   ·
+   <a href="#roslyn-source-generator">Source Generator</a>
+   ·
+   <a href="#stages--adapters-overview">Stages &amp; Adapters</a>
+   ·
+   <a href="#examples">Examples</a>
+   ·
+   <a href="#documentation">Documentation</a>
+   ·
+   <a href="#performance-benchmarks">Performance</a>
+</p>
+<br/>
 
 ---
+<br/>
 
 ![.NET 11](https://img.shields.io/badge/.NET-11.0-blueviolet)
 ![Code Poetry](https://img.shields.io/badge/code-is_poetry-orange)
