@@ -75,6 +75,7 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
       where TNext : struct, IPipelineNext<TRequest, TResponse>
    {
       var startTimestamp = _timeProvider.GetTimestamp();
+      var initialPrincipal = context.Principal;
       TResponse response;
 
       try
@@ -104,7 +105,8 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
                   durationMs,
                   error: null,
                   exception: oce,
-                  ct).ConfigureAwait(false);
+                  ct,
+                  effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal).ConfigureAwait(false);
             }
             catch (Exception auditEx)
             {
@@ -136,7 +138,8 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
                   durationMs,
                   error: null,
                   exception: ex,
-                  ct).ConfigureAwait(false);
+                  ct,
+                  effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal).ConfigureAwait(false);
             }
             catch (Exception auditEx)
             {
@@ -172,7 +175,8 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
                completedDurationMs,
                error,
                exception: null,
-               ct).ConfigureAwait(false);
+               ct,
+               effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal).ConfigureAwait(false);
          }
       }
       else
@@ -191,7 +195,8 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
             completedDurationMs,
             error: null,
             exception: null,
-            ct).ConfigureAwait(false);
+            ct,
+            effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal).ConfigureAwait(false);
       }
 
       return response;

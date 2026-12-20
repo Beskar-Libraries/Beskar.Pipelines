@@ -281,4 +281,44 @@ public sealed class AuditBatch3HardeningTests
       await Assert.That(PipelineAuditOutcome.Failed.ToFastString()).IsEqualTo("Failed");
       await Assert.That(PipelineAuditOutcome.Exception.ToFastString()).IsEqualTo("Exception");
    }
+
+   [Test]
+   public async Task AuditStagePreservesAuthenticatedActorAndTenantWhenHandlerClearsSession()
+   {
+      var services = new ServiceCollection();
+      services.AddBeskarAudit().AddInMemorySink();
+      await using var provider = services.BuildServiceProvider();
+
+      var sink = provider.GetRequiredService<InMemoryAuditSink>();
+      var recorder = provider.GetRequiredService<IAuditRecorder>();
+      var options = new PipelineAuditOptions();
+      var stage = AuditStage<AuditedCriticalCommand, PipelineResult<PipelineUnit>>.Create(recorder, options);
+
+      var context = new PipelineContext();
+      context.Initialize(new InMemoryTransportContext(), 0);
+      context.Principal = new PipelinePrincipal(
+         "usr-logout",
+         "Logout User",
+         "tenant-eu",
+         ["member"],
+         [],
+         DateTimeOffset.UtcNow.AddHours(1),
+         "tok-logout-1");
+
+      var next = new AuditThrowingNext<AuditedCriticalCommand, PipelineResult<PipelineUnit>>(() =>
+      {
+         context.Principal = PipelinePrincipal.Anonymous;
+         return ValueTask.FromResult(PipelineUnit.Ok);
+      });
+
+      var res = await stage.ExecuteAsync(new AuditedCriticalCommand(), context, next, CancellationToken.None);
+      var records = sink.Snapshot();
+
+      await Assert.That(res.IsSuccess).IsTrue();
+      await Assert.That(context.IsAuthenticated).IsFalse();
+      await Assert.That(records.Count).IsEqualTo(1);
+      await Assert.That(records[0].ActorId).IsEqualTo("usr-logout");
+      await Assert.That(records[0].ScopeType).IsEqualTo("tenant");
+      await Assert.That(records[0].ScopeId).IsEqualTo("tenant-eu");
+   }
 }

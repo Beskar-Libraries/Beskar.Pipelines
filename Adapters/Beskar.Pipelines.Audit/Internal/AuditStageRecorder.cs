@@ -54,13 +54,15 @@ internal static class AuditStageRecorder
       double durationMs,
       PipelineError? error,
       Exception? exception,
-      CancellationToken ct)
+      CancellationToken ct,
+      PipelinePrincipal? effectivePrincipal = null)
    {
-      var hasTenant = context.IsAuthenticated && !string.IsNullOrEmpty(context.Principal.TenantId);
+      var principal = effectivePrincipal ?? context.Principal;
+      var hasTenant = principal.IsAuthenticated && !string.IsNullOrEmpty(principal.TenantId);
       var scopeType = metadata.ScopeTypeOverride ?? (hasTenant ? options.TenantScopeType : options.FallbackScopeType);
-      var scopeId = hasTenant ? context.Principal.TenantId! : options.DefaultScopeId;
-      var actorId = context.IsAuthenticated && !string.IsNullOrEmpty(context.UserId)
-         ? context.UserId
+      var scopeId = hasTenant ? principal.TenantId! : options.DefaultScopeId;
+      var actorId = principal.IsAuthenticated && !string.IsNullOrEmpty(principal.UserId)
+         ? principal.UserId
          : options.AnonymousActorId;
 
       var auditable = request as IAuditableRequest;
@@ -114,7 +116,7 @@ internal static class AuditStageRecorder
 
          if (directRecorder is not null)
          {
-            await WriteRecordAsync(directRecorder, options, auditEvent, auditable, message, auditCt).ConfigureAwait(false);
+            await WriteRecordAsync(directRecorder, options, auditEvent, principal, auditable, message, auditCt).ConfigureAwait(false);
             return;
          }
 
@@ -124,14 +126,14 @@ internal static class AuditStageRecorder
 
             if (ambientRecorder is not null)
             {
-               await WriteRecordAsync(ambientRecorder, options, auditEvent, auditable, message, auditCt).ConfigureAwait(false);
+               await WriteRecordAsync(ambientRecorder, options, auditEvent, principal, auditable, message, auditCt).ConfigureAwait(false);
                return;
             }
          }
 
          await using var scope = scopeFactory!.CreateAsyncScope();
          var recorder = scope.ServiceProvider.GetRequiredService<IAuditRecorder>();
-         await WriteRecordAsync(recorder, options, auditEvent, auditable, message, auditCt).ConfigureAwait(false);
+         await WriteRecordAsync(recorder, options, auditEvent, principal, auditable, message, auditCt).ConfigureAwait(false);
       }
       catch (Exception auditEx) when (!options.FailClosed)
       {
@@ -204,6 +206,7 @@ internal static class AuditStageRecorder
       IAuditRecorder recorder,
       PipelineAuditOptions options,
       PipelineAuditEventContext auditEvent,
+      PipelinePrincipal principal,
       IAuditableRequest? auditable,
       string message,
       CancellationToken ct)
@@ -229,7 +232,7 @@ internal static class AuditStageRecorder
             scopeId: auditEvent.ScopeId,
             actorId: auditEvent.ActorId,
             targetId: auditEvent.TargetId,
-            fields: (ref AuditExtraFieldsWriter fields) => WriteFields(ref fields, options, auditEvent, auditable),
+            fields: (ref AuditExtraFieldsWriter fields) => WriteFields(ref fields, options, auditEvent, principal, auditable),
             message: message,
             severity: auditEvent.Severity,
             category: auditEvent.Category,
@@ -270,6 +273,7 @@ internal static class AuditStageRecorder
       ref AuditExtraFieldsWriter fields,
       PipelineAuditOptions options,
       PipelineAuditEventContext auditEvent,
+      PipelinePrincipal principal,
       IAuditableRequest? auditable)
    {
       fields.Add("request", auditEvent.RequestName);
@@ -282,17 +286,14 @@ internal static class AuditStageRecorder
          fields.Add("correlationId", auditEvent.CorrelationId);
       }
 
-      if (auditEvent.PipelineContext.IsAuthenticated
-         && !string.IsNullOrEmpty(auditEvent.PipelineContext.Principal.TenantId))
+      if (principal.IsAuthenticated && !string.IsNullOrEmpty(principal.TenantId))
       {
-         fields.Add("tenantId", auditEvent.PipelineContext.Principal.TenantId);
+         fields.Add("tenantId", principal.TenantId);
       }
 
-      if (options.IncludeTokenId
-         && auditEvent.PipelineContext.IsAuthenticated
-         && !string.IsNullOrEmpty(auditEvent.PipelineContext.Principal.TokenId))
+      if (options.IncludeTokenId && principal.IsAuthenticated && !string.IsNullOrEmpty(principal.TokenId))
       {
-         fields.Add("tokenId", auditEvent.PipelineContext.Principal.TokenId);
+         fields.Add("tokenId", principal.TokenId);
       }
 
       if (options.IncludeRemoteAddress
