@@ -98,9 +98,9 @@ public static class MqttPipelineBuilderExtensions
       MqttPipelineOptions options)
    {
       services.Replace(ServiceDescriptor.Singleton(serializer));
-      services.Replace(ServiceDescriptor.Singleton(_ => new MqttExternalEventBridge(client, serializer, options)));
+      services.Replace(ServiceDescriptor.Singleton(sp => new MqttExternalEventBridge(client, serializer, options, sp.GetService<TimeProvider>())));
       services.Replace(ServiceDescriptor.Singleton<IExternalEventBridge>(sp => sp.GetRequiredService<MqttExternalEventBridge>()));
-      services.Replace(ServiceDescriptor.Singleton(_ => new MqttEventSubscriber(client, serializer, options)));
+      services.Replace(ServiceDescriptor.Singleton(sp => new MqttEventSubscriber(client, serializer, options, sp.GetService<TimeProvider>())));
    }
 
    private static void RegisterRevocationSync(

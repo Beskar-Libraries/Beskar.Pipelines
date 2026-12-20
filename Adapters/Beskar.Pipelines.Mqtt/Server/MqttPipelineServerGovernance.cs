@@ -1,25 +1,25 @@
-using System.Security.Cryptography;
 using System.Text;
 using Beskar.Mqtt.Common.Matching;
 using Beskar.Mqtt.Protocol.Enums;
 using Beskar.Mqtt.Server;
 using Beskar.Mqtt.Server.Contexts;
+using Beskar.Pipelines.Mqtt.Options;
 using Beskar.Pipelines.Mqtt.Security;
 
 namespace Beskar.Pipelines.Mqtt.Server;
 
 /// <summary>
-/// Broker-side MQTT interceptor enforcing topic-bound HMAC-SHA256 signatures on pipeline events and token revocations
-/// before messages can be fanned out or retained.
+/// Broker-side MQTT interceptor enforcing canonical topic-, payload-, and header-bound HMAC-SHA256 signatures
+/// on pipeline events and token revocations before messages can be fanned out or retained.
 /// </summary>
 public sealed class MqttPipelineServerGovernance : IDisposable
 {
    private readonly string _topicFilter;
-   private readonly byte[] _hmacKey;
+   private readonly MqttKeyRing _keyRing;
    private readonly byte[] _signatureHeaderUtf8;
+   private readonly int _maxPayloadBytes;
 
    private readonly IDisposable _registration;
-   private readonly Lock _keyLock = new();
 
    private long _totalAllowed;
    private long _totalBlocked;
@@ -31,13 +31,57 @@ public sealed class MqttPipelineServerGovernance : IDisposable
       string hmacSecret,
       string topicPrefix = "beskar/pipelines",
       string signatureHeaderName = "x-beskar-signature")
+      : this(
+         server,
+         MqttKeyRing.CreateRequired(hmacSecret, previousHmacSecrets: null, nameof(hmacSecret)),
+         topicPrefix,
+         signatureHeaderName,
+         maxPayloadBytes: 1_048_576)
+   {
+   }
+
+   /// <summary>Attaches broker-side HMAC verification with zero-downtime key rotation to all topics under <paramref name="topicPrefix"/>.</summary>
+   public MqttPipelineServerGovernance(
+      MqttServer server,
+      string hmacSecret,
+      IReadOnlyList<string> previousHmacSecrets,
+      string topicPrefix = "beskar/pipelines",
+      string signatureHeaderName = "x-beskar-signature",
+      int maxPayloadBytes = 1_048_576)
+      : this(
+         server,
+         MqttKeyRing.CreateRequired(hmacSecret, previousHmacSecrets, nameof(hmacSecret)),
+         topicPrefix,
+         signatureHeaderName,
+         maxPayloadBytes)
+   {
+   }
+
+   /// <summary>Attaches broker-side HMAC verification configured from <paramref name="options"/>.</summary>
+   public MqttPipelineServerGovernance(MqttServer server, MqttPipelineOptions options)
+      : this(
+         server,
+         MqttKeyRing.CreateRequired(options, nameof(options)),
+         options.TopicPrefix,
+         options.SignatureHeaderName,
+         options.MaxPayloadBytes)
+   {
+   }
+
+   private MqttPipelineServerGovernance(
+      MqttServer server,
+      MqttKeyRing keyRing,
+      string topicPrefix,
+      string signatureHeaderName,
+      int maxPayloadBytes)
    {
       ArgumentNullException.ThrowIfNull(server);
-      ArgumentException.ThrowIfNullOrWhiteSpace(hmacSecret);
+      ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxPayloadBytes);
 
       var prefix = MqttPipelineSignature.NormalizePrefix(topicPrefix, nameof(topicPrefix));
       _topicFilter = $"{prefix}/#";
-      _hmacKey = Encoding.UTF8.GetBytes(hmacSecret);
+      _keyRing = keyRing;
+      _maxPayloadBytes = maxPayloadBytes;
 
       var headerName = string.IsNullOrWhiteSpace(signatureHeaderName)
          ? "x-beskar-signature"
@@ -50,7 +94,7 @@ public sealed class MqttPipelineServerGovernance : IDisposable
    /// <summary>Total pipeline publications permitted by broker governance.</summary>
    public long TotalAllowed => Volatile.Read(ref _totalAllowed);
 
-   /// <summary>Total unsigned, duplicate-signed, or tampered publications blocked by broker governance.</summary>
+   /// <summary>Total unsigned, duplicate-signed, oversized, or tampered publications blocked by broker governance.</summary>
    public long TotalBlocked => Volatile.Read(ref _totalBlocked);
 
    /// <inheritdoc />
@@ -62,16 +106,12 @@ public sealed class MqttPipelineServerGovernance : IDisposable
       }
 
       _registration.Dispose();
-
-      lock (_keyLock)
-      {
-         CryptographicOperations.ZeroMemory(_hmacKey);
-      }
+      _keyRing.Dispose();
    }
 
    private ValueTask HandleInterceptAsync(MqttPublishInterceptContext context, CancellationToken ct)
    {
-      if (context.IsBlocked || Volatile.Read(ref _disposed) != 0)
+      if (context.IsBlocked)
       {
          return ValueTask.CompletedTask;
       }
@@ -83,6 +123,13 @@ public sealed class MqttPipelineServerGovernance : IDisposable
          return ValueTask.CompletedTask;
       }
 
+      if (msg.Payload.Length > _maxPayloadBytes)
+      {
+         Interlocked.Increment(ref _totalBlocked);
+         context.Block((byte)PubAckReasonCode.QuotaExceeded);
+         return ValueTask.CompletedTask;
+      }
+
       if (!MqttPipelineSignature.TryGetUserPropertyValue(msg.UserProperties, _signatureHeaderUtf8, out var sig, out _))
       {
          Interlocked.Increment(ref _totalBlocked);
@@ -90,17 +137,13 @@ public sealed class MqttPipelineServerGovernance : IDisposable
          return ValueTask.CompletedTask;
       }
 
-      bool valid;
-
-      lock (_keyLock)
-      {
-         if (Volatile.Read(ref _disposed) != 0)
-         {
-            return ValueTask.CompletedTask;
-         }
-
-         valid = MqttPipelineSignature.VerifySignature(msg.Topic.AsSpan(), msg.Payload.Span, sig.Span, _hmacKey);
-      }
+      var valid = _keyRing.TryVerifySignature(
+         msg.Topic.AsSpan(),
+         msg.Payload.Span,
+         msg.UserProperties,
+         _signatureHeaderUtf8,
+         sig.Span,
+         out _);
 
       if (!valid)
       {

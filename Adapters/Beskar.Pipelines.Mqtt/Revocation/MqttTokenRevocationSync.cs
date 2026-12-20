@@ -20,7 +20,7 @@ namespace Beskar.Pipelines.Mqtt.Revocation;
 
 /// <summary>
 /// Cluster-wide <see cref="ITokenRevocationStore"/> keeping token lookups local and zero-allocation
-/// while broadcasting revocations across nodes via retained MQTT v5.0 messages with optional HMAC-SHA256 signing.
+/// while broadcasting revocations across nodes via retained MQTT v5.0 messages with optional canonical HMAC-SHA256 signing.
 /// </summary>
 public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDisposable, IDisposable
 {
@@ -32,7 +32,8 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
    private readonly string _wildcardFilter;
    private readonly byte[] _nodeIdUtf8;
    private readonly byte[] _signatureHeaderUtf8;
-   private readonly byte[]? _hmacKey;
+   private readonly MqttKeyRing? _keyRing;
+   private readonly int _maxPayloadBytes;
 
    private readonly long _maxRevocationLifetimeSeconds;
    private readonly int _maxPublishRetries;
@@ -41,7 +42,6 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
    private readonly Channel<(string TokenId, long ExpiresAtUnix)> _outboundChannel;
    private readonly SemaphoreSlim _startGate = new(1, 1);
    private readonly Lock _stateLock = new();
-   private readonly Lock _keyLock = new();
    private readonly Lock _flushLock = new();
    private readonly CancellationTokenSource _disposeCts = new();
 
@@ -71,21 +71,25 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
 
       ArgumentException.ThrowIfNullOrWhiteSpace(_options.NodeId);
 
+      if (MqttPipelineSignature.ContainsControlOrNull(_options.NodeId.AsSpan()))
+      {
+         throw new ArgumentException("NodeId cannot contain control or null characters.", nameof(options));
+      }
+
+      ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.MaxPayloadBytes);
+
       var prefix = MqttPipelineSignature.NormalizePrefix(_options.TopicPrefix, nameof(options));
       _revocationTopicPrefix = $"{prefix}/revocations/";
       _wildcardFilter = $"{prefix}/revocations/#";
       _nodeIdUtf8 = Encoding.UTF8.GetBytes(_options.NodeId);
+      _maxPayloadBytes = _options.MaxPayloadBytes;
 
       var headerName = string.IsNullOrWhiteSpace(_options.SignatureHeaderName)
          ? "x-beskar-signature"
          : _options.SignatureHeaderName;
 
       _signatureHeaderUtf8 = Encoding.UTF8.GetBytes(headerName);
-
-      if (!string.IsNullOrEmpty(_options.HmacSecret))
-      {
-         _hmacKey = Encoding.UTF8.GetBytes(_options.HmacSecret);
-      }
+      _keyRing = MqttKeyRing.CreateOptional(_options, nameof(options));
 
       var rawLifetimeSeconds = (long)_options.MaxRevocationLifetime.TotalSeconds;
       _maxRevocationLifetimeSeconds = Math.Clamp(rawLifetimeSeconds > 0 ? rawLifetimeSeconds : 2_592_000L, 60L, uint.MaxValue);
@@ -105,10 +109,10 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
    /// <summary>Total revocation updates published to the MQTT broker.</summary>
    public long TotalPublished => Volatile.Read(ref _totalPublished);
 
-   /// <summary>Total remote revocations applied to the local store.</summary>
+   /// <summary>Total remote or hydrated retained revocations applied to the local store.</summary>
    public long TotalApplied => Volatile.Read(ref _totalApplied);
 
-   /// <summary>Total incoming revocation messages rejected due to invalid signature, topic mismatch, or malformed payload.</summary>
+   /// <summary>Total incoming revocation messages rejected due to invalid signature, topic mismatch, oversized payload, or malformed payload.</summary>
    public long TotalRejected => Volatile.Read(ref _totalRejected);
 
    /// <summary>Total background revocation publish attempts that failed or were dropped.</summary>
@@ -119,10 +123,26 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
    {
       ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-      await _startGate.WaitAsync(ct).ConfigureAwait(false);
+      CancellationTokenSource? linkedCts = null;
+      var acquired = false;
 
       try
       {
+         try
+         {
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            await _startGate.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+            acquired = true;
+         }
+         catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
+         {
+            throw new ObjectDisposedException(nameof(MqttTokenRevocationSync));
+         }
+         catch (OperationCanceledException) when (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) != 0)
+         {
+            throw new ObjectDisposedException(nameof(MqttTokenRevocationSync));
+         }
+
          ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
          lock (_stateLock)
@@ -133,11 +153,20 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
             }
          }
 
-         var token = await _client.SubscribeTopicAsync(
-            _wildcardFilter,
-            HandleIncomingRevocationAsync,
-            _options.QualityOfService,
-            ct).ConfigureAwait(false);
+         IAsyncDisposable token;
+
+         try
+         {
+            token = await _client.SubscribeTopicAsync(
+               _wildcardFilter,
+               HandleIncomingRevocationAsync,
+               _options.QualityOfService,
+               linkedCts.Token).ConfigureAwait(false);
+         }
+         catch (Exception) when (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) != 0)
+         {
+            throw new ObjectDisposedException(nameof(MqttTokenRevocationSync));
+         }
 
          var shouldDisposeToken = false;
 
@@ -156,11 +185,17 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
          if (shouldDisposeToken)
          {
             await token.DisposeAsync().ConfigureAwait(false);
+            throw new ObjectDisposedException(nameof(MqttTokenRevocationSync));
          }
       }
       finally
       {
-         _startGate.Release();
+         if (acquired)
+         {
+            _startGate.Release();
+         }
+
+         linkedCts?.Dispose();
       }
    }
 
@@ -195,10 +230,15 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       if (!_outboundChannel.Writer.TryWrite((tokenId, expUnix)))
       {
          DecrementPendingAndSignalIfIdle();
-         Interlocked.Increment(ref _totalPublishFailures);
-         _options.OnBackgroundPublishError?.Invoke(
-            tokenId,
-            new InvalidOperationException("Outbound token revocation broadcast queue is full."));
+
+         if (Volatile.Read(ref _disposed) == 0)
+         {
+            Interlocked.Increment(ref _totalPublishFailures);
+            InvokeBackgroundPublishError(
+               tokenId,
+               new InvalidOperationException("Outbound token revocation broadcast queue is full."));
+         }
+
          return;
       }
 
@@ -256,7 +296,14 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
 
    /// <inheritdoc />
    public void Dispose()
-      => DisposeAsync().AsTask().GetAwaiter().GetResult();
+   {
+      var disposeTask = DisposeAsync();
+
+      if (!disposeTask.IsCompletedSuccessfully)
+      {
+         disposeTask.AsTask().GetAwaiter().GetResult();
+      }
+   }
 
    /// <inheritdoc />
    public async ValueTask DisposeAsync()
@@ -272,11 +319,20 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       IAsyncDisposable? sub;
       Task? pump;
 
-      lock (_stateLock)
+      await _startGate.WaitAsync().ConfigureAwait(false);
+
+      try
       {
-         sub = _subscription;
-         _subscription = null;
-         pump = _pumpTask;
+         lock (_stateLock)
+         {
+            sub = _subscription;
+            _subscription = null;
+            pump = _pumpTask;
+         }
+      }
+      finally
+      {
+         _startGate.Release();
       }
 
       if (pump is not null)
@@ -290,8 +346,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
          }
       }
 
-      Volatile.Write(ref _pendingBackgroundPublishes, 0);
-      SignalIdle();
+      ForceSignalIdle();
 
       if (sub is not null)
       {
@@ -300,14 +355,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
 
       _startGate.Dispose();
       _disposeCts.Dispose();
-
-      lock (_keyLock)
-      {
-         if (_hmacKey is not null)
-         {
-            CryptographicOperations.ZeroMemory(_hmacKey);
-         }
-      }
+      _keyRing?.Dispose();
    }
 
    private void EnsurePumpStarted()
@@ -345,7 +393,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
                catch (Exception ex)
                {
                   Interlocked.Increment(ref _totalPublishFailures);
-                  _options.OnBackgroundPublishError?.Invoke(item.TokenId, ex);
+                  InvokeBackgroundPublishError(item.TokenId, ex);
                }
                finally
                {
@@ -359,8 +407,10 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       }
       finally
       {
-         Volatile.Write(ref _pendingBackgroundPublishes, 0);
-         SignalIdle();
+         if (Volatile.Read(ref _disposed) != 0)
+         {
+            ForceSignalIdle();
+         }
       }
    }
 
@@ -406,7 +456,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       var topic = _revocationTopicPrefix + segment;
       var topicUtf8 = Encoding.UTF8.GetBytes(topic);
 
-      using var payloadBuffer = new PooledByteBufferWriter(128);
+      using var payloadBuffer = new PooledByteBufferWriter(128, _maxPayloadBytes);
 
       using (var writer = new Utf8JsonWriter(payloadBuffer))
       {
@@ -434,8 +484,14 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
 
       if (result.Failed || result.Success.ReasonCode >= PubAckReasonCode.UnspecifiedError)
       {
+         var failureDetail = result.Failed
+            ? "transport failure"
+            : result.Success.ReasonCode.ToString();
+
          throw new InvalidOperationException(
-            string.Create(CultureInfo.InvariantCulture, $"Failed to publish token revocation to '{topic}'."));
+            string.Create(
+               CultureInfo.InvariantCulture,
+               $"Failed to publish token revocation to '{topic}' ({failureDetail})."));
       }
 
       Interlocked.Increment(ref _totalPublished);
@@ -445,17 +501,25 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
    {
       if (Volatile.Read(ref _disposed) != 0)
       {
+         context.ReasonCode = PubAckReasonCode.UnspecifiedError;
          return ValueTask.CompletedTask;
       }
 
       var message = context.Message;
 
-      if (_hmacKey is not null && !VerifyIncomingSignature(context))
+      if (message.Payload.Length > _maxPayloadBytes)
+      {
+         Reject(context, message.Topic, PubAckReasonCode.QuotaExceeded, "Incoming revocation payload exceeds MaxPayloadBytes.");
+         return ValueTask.CompletedTask;
+      }
+
+      if (_keyRing is not null && !VerifyIncomingSignature(context))
       {
          return ValueTask.CompletedTask;
       }
 
-      if (MqttPipelineSignature.TryGetUserPropertyString(message.UserProperties, MqttPipelineHeaders.NodeUtf8, out var originNode)
+      if (!message.Retain
+         && MqttPipelineSignature.TryGetUserPropertyString(message.UserProperties, MqttPipelineHeaders.NodeUtf8, out var originNode)
          && string.Equals(originNode, _options.NodeId, StringComparison.Ordinal))
       {
          return ValueTask.CompletedTask;
@@ -523,20 +587,18 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
          return false;
       }
 
-      bool valid;
+      var valid = _keyRing!.TryVerifySignature(
+         message.Topic.AsSpan(),
+         message.Payload.Span,
+         message.UserProperties,
+         _signatureHeaderUtf8,
+         candidateSig.Span,
+         out var isDisposed);
 
-      lock (_keyLock)
+      if (isDisposed)
       {
-         if (Volatile.Read(ref _disposed) != 0 || _hmacKey is null)
-         {
-            return false;
-         }
-
-         valid = MqttPipelineSignature.VerifySignature(
-            message.Topic.AsSpan(),
-            message.Payload.Span,
-            candidateSig.Span,
-            _hmacKey);
+         context.ReasonCode = PubAckReasonCode.UnspecifiedError;
+         return false;
       }
 
       if (!valid)
@@ -558,7 +620,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       ReadOnlySpan<byte> topicUtf8,
       ReadOnlySpan<byte> payloadUtf8)
    {
-      if (_hmacKey is null)
+      if (_keyRing is null)
       {
          return;
       }
@@ -567,10 +629,9 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
 
       try
       {
-         lock (_keyLock)
+         if (!_keyRing.TryWriteSignature(topicUtf8, payloadUtf8, options.UserProperties, _signatureHeaderUtf8, sig))
          {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            MqttPipelineSignature.WriteSignatureUtf8(topicUtf8, payloadUtf8, _hmacKey, sig);
+            throw new ObjectDisposedException(nameof(MqttTokenRevocationSync));
          }
 
          options.UserProperties.Add(_signatureHeaderUtf8, sig);
@@ -583,19 +644,35 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
 
    private void DecrementPendingAndSignalIfIdle()
    {
-      if (Interlocked.Decrement(ref _pendingBackgroundPublishes) <= 0)
+      if (Interlocked.Decrement(ref _pendingBackgroundPublishes) == 0)
       {
-         Volatile.Write(ref _pendingBackgroundPublishes, 0);
-         SignalIdle();
+         TrySignalIdleIfZero();
       }
    }
 
-   private void SignalIdle()
+   private void TrySignalIdleIfZero()
+   {
+      TaskCompletionSource? signal = null;
+
+      lock (_flushLock)
+      {
+         if (Volatile.Read(ref _pendingBackgroundPublishes) == 0)
+         {
+            signal = _idleSignal;
+            _idleSignal = null;
+         }
+      }
+
+      signal?.TrySetResult();
+   }
+
+   private void ForceSignalIdle()
    {
       TaskCompletionSource? signal;
 
       lock (_flushLock)
       {
+         Volatile.Write(ref _pendingBackgroundPublishes, 0);
          signal = _idleSignal;
          _idleSignal = null;
       }
@@ -603,11 +680,29 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       signal?.TrySetResult();
    }
 
+   private void InvokeBackgroundPublishError(string tokenId, Exception exception)
+   {
+      try
+      {
+         _options.OnBackgroundPublishError?.Invoke(tokenId, exception);
+      }
+      catch
+      {
+      }
+   }
+
    private void Reject(MessageReceiveContext context, string topic, PubAckReasonCode reasonCode, string detail)
    {
       Interlocked.Increment(ref _totalRejected);
       context.ReasonCode = reasonCode;
-      _options.OnRejectedMessage?.Invoke(topic, detail);
+
+      try
+      {
+         _options.OnRejectedMessage?.Invoke(topic, detail);
+      }
+      catch
+      {
+      }
    }
 
    internal static string EncodeTopicSegment(string tokenId)
@@ -728,6 +823,11 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
 
                reader.Skip();
             }
+         }
+
+         if (reader.TokenType != JsonTokenType.EndObject || reader.Read())
+         {
+            return false;
          }
 
          return foundExp && !string.IsNullOrWhiteSpace(tokenId);

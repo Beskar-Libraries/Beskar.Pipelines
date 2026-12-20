@@ -55,7 +55,10 @@ public sealed class JsonContextMqttEventSerializer : IMqttEventSerializer
 
       var typeInfo = ResolveTypeInfo<TEvent>();
 
-      using var writer = new Utf8JsonWriter(destination);
+      using var writer = new Utf8JsonWriter(
+         destination,
+         new JsonWriterOptions { Encoder = typeInfo.Options.Encoder });
+
       JsonSerializer.Serialize(writer, domainEvent, typeInfo);
    }
 

@@ -41,8 +41,9 @@ public sealed class MqttTokenRevocationSyncTests
 
       try
       {
+         var storeB = new SignalingTokenRevocationStore(clock);
          await using var syncA = new MqttTokenRevocationSync(clientA, options: new MqttPipelineOptions { NodeId = "node-a", HmacSecret = secret }, timeProvider: clock);
-         await using var syncB = new MqttTokenRevocationSync(clientB, options: new MqttPipelineOptions { NodeId = "node-b", HmacSecret = secret }, timeProvider: clock);
+         await using var syncB = new MqttTokenRevocationSync(clientB, innerStore: storeB, options: new MqttPipelineOptions { NodeId = "node-b", HmacSecret = secret }, timeProvider: clock);
 
          await syncA.StartAsync();
          await syncB.StartAsync();
@@ -59,13 +60,8 @@ public sealed class MqttTokenRevocationSyncTests
          await Assert.That(syncA.IsRevoked(specialTokenId)).IsTrue();
          await Assert.That(syncA.TotalPublished).IsEqualTo(2);
 
-         using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-         {
-            while ((!syncB.IsRevoked("tok-bg-1") || !syncB.IsRevoked(specialTokenId)) && !cts.IsCancellationRequested)
-            {
-               await Task.Delay(5, cts.Token);
-            }
-         }
+         await storeB.WaitForRevokedAsync("tok-bg-1", TimeSpan.FromSeconds(5));
+         await storeB.WaitForRevokedAsync(specialTokenId, TimeSpan.FromSeconds(5));
 
          await Assert.That(syncB.IsRevoked("tok-bg-1")).IsTrue();
          await Assert.That(syncB.IsRevoked(specialTokenId)).IsTrue();
@@ -74,16 +70,11 @@ public sealed class MqttTokenRevocationSyncTests
          clock.Advance(TimeSpan.FromMinutes(30));
 
          await clientC.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("rev-c").WithProtocolVersion(MqttProtocolVersion.V50).Build());
-         await using var syncC = new MqttTokenRevocationSync(clientC, options: new MqttPipelineOptions { NodeId = "node-c", HmacSecret = secret }, timeProvider: clock);
+         var storeC = new SignalingTokenRevocationStore(clock);
+         await using var syncC = new MqttTokenRevocationSync(clientC, innerStore: storeC, options: new MqttPipelineOptions { NodeId = "node-c", HmacSecret = secret }, timeProvider: clock);
          await syncC.StartAsync();
 
-         using (var hydrateCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-         {
-            while (!syncC.IsRevoked(specialTokenId) && !hydrateCts.IsCancellationRequested)
-            {
-               await Task.Delay(5, hydrateCts.Token);
-            }
-         }
+         await storeC.WaitForRevokedAsync(specialTokenId, TimeSpan.FromSeconds(5));
 
          await Assert.That(syncC.IsRevoked(specialTokenId)).IsTrue();
          await Assert.That(syncC.IsRevoked("tok-bg-1")).IsFalse();
@@ -176,8 +167,9 @@ public sealed class MqttTokenRevocationSyncTests
             MaxRevocationLifetime = TimeSpan.FromMinutes(2)
          };
 
+         var storeB = new SignalingTokenRevocationStore(clock);
          await using var syncA = new MqttTokenRevocationSync(clientA, options: optionsA, timeProvider: clock);
-         await using var syncB = new MqttTokenRevocationSync(clientB, options: optionsB, timeProvider: clock);
+         await using var syncB = new MqttTokenRevocationSync(clientB, innerStore: storeB, options: optionsB, timeProvider: clock);
 
          await syncA.StartAsync();
          await syncB.StartAsync();
@@ -196,13 +188,7 @@ public sealed class MqttTokenRevocationSyncTests
             QualityOfService = QualityOfServiceType.AtLeastOnce
          });
 
-         using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-         {
-            while (!syncB.IsRevoked("tok-remote-9999") && !cts.IsCancellationRequested)
-            {
-               await Task.Delay(5, cts.Token);
-            }
-         }
+         await storeB.WaitForRevokedAsync("tok-remote-9999", TimeSpan.FromSeconds(5));
 
          await Assert.That(syncB.IsRevoked("tok-remote-9999")).IsTrue();
 

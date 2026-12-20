@@ -252,7 +252,8 @@ public sealed class MqttSecurityAndHelperMatrixTests
 
          gov.Dispose();
 
-         var syncSub = new MqttTokenRevocationSync(sub, options: new MqttPipelineOptions { NodeId = "node-extra" }, timeProvider: clock);
+         var extraStore = new SignalingTokenRevocationStore(clock);
+         var syncSub = new MqttTokenRevocationSync(sub, innerStore: extraStore, options: new MqttPipelineOptions { NodeId = "node-extra" }, timeProvider: clock);
          await syncSub.StartAsync();
 
          var expUnix = clock.GetUtcNow().AddHours(1).ToUnixTimeSeconds();
@@ -265,12 +266,7 @@ public sealed class MqttSecurityAndHelperMatrixTests
             QualityOfService = QualityOfServiceType.AtLeastOnce
          });
 
-         using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-
-         while (!syncSub.IsRevoked("tok-extra") && !waitCts.IsCancellationRequested)
-         {
-            await Task.Delay(5, waitCts.Token);
-         }
+         await extraStore.WaitForRevokedAsync("tok-extra", TimeSpan.FromSeconds(5));
 
          await Assert.That(syncSub.IsRevoked("tok-extra")).IsTrue();
          syncSub.Dispose();

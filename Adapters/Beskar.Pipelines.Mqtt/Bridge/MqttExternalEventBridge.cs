@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -18,21 +19,23 @@ namespace Beskar.Pipelines.Mqtt.Bridge;
 
 /// <summary>
 /// High-throughput <see cref="IExternalEventBridge"/> forwarding <c>[DistributedEvent]</c> messages over MQTT v5.0
-/// with context metadata headers, pooled serialization buffers, and optional topic-bound HMAC-SHA256 signing.
+/// with context metadata headers, replay metadata, pooled serialization buffers, and optional canonical HMAC-SHA256 signing.
 /// </summary>
 public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
 {
    private const int MaxCachedTopics = 512;
    private const int MaxCachedEventTypes = 512;
+   private const int NonceByteLength = 16;
 
    private readonly IMqttClient _client;
    private readonly IMqttEventSerializer _serializer;
    private readonly MqttPipelineOptions _options;
+   private readonly TimeProvider _timeProvider;
    private readonly string _eventsTopicPrefix;
    private readonly byte[] _nodeIdUtf8;
    private readonly byte[] _signatureHeaderUtf8;
-   private readonly byte[]? _hmacKey;
-   private readonly Lock _keyLock = new();
+   private readonly MqttKeyRing? _keyRing;
+   private readonly int _maxPayloadBytes;
 
    private readonly ConcurrentDictionary<string, byte[]> _topicCache = new(StringComparer.Ordinal);
    private readonly ConcurrentDictionary<Type, byte[]> _eventTypeCache = new();
@@ -44,7 +47,8 @@ public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
    public MqttExternalEventBridge(
       IMqttClient client,
       IMqttEventSerializer serializer,
-      MqttPipelineOptions? options = null)
+      MqttPipelineOptions? options = null,
+      TimeProvider? timeProvider = null)
    {
       ArgumentNullException.ThrowIfNull(client);
       ArgumentNullException.ThrowIfNull(serializer);
@@ -52,23 +56,28 @@ public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
       _client = client;
       _serializer = serializer;
       _options = options ?? new MqttPipelineOptions();
+      _timeProvider = timeProvider ?? TimeProvider.System;
 
       ArgumentException.ThrowIfNullOrWhiteSpace(_options.NodeId);
+
+      if (MqttPipelineSignature.ContainsControlOrNull(_options.NodeId.AsSpan()))
+      {
+         throw new ArgumentException("NodeId cannot contain control or null characters.", nameof(options));
+      }
+
+      ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.MaxPayloadBytes);
 
       var prefix = MqttPipelineSignature.NormalizePrefix(_options.TopicPrefix, nameof(options));
       _eventsTopicPrefix = $"{prefix}/events/";
       _nodeIdUtf8 = Encoding.UTF8.GetBytes(_options.NodeId);
+      _maxPayloadBytes = _options.MaxPayloadBytes;
 
       var headerName = string.IsNullOrWhiteSpace(_options.SignatureHeaderName)
          ? "x-beskar-signature"
          : _options.SignatureHeaderName;
 
       _signatureHeaderUtf8 = Encoding.UTF8.GetBytes(headerName);
-
-      if (!string.IsNullOrEmpty(_options.HmacSecret))
-      {
-         _hmacKey = Encoding.UTF8.GetBytes(_options.HmacSecret);
-      }
+      _keyRing = MqttKeyRing.CreateOptional(_options, nameof(options));
    }
 
    /// <summary>Total distributed events published to the MQTT broker.</summary>
@@ -97,7 +106,7 @@ public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
 
       var fullTopicUtf8 = ResolveFullTopicUtf8(trimmedTopic);
 
-      using var payloadBuffer = new PooledByteBufferWriter(256);
+      using var payloadBuffer = new PooledByteBufferWriter(256, _maxPayloadBytes);
       _serializer.Serialize(domainEvent, payloadBuffer);
 
       var publishOptions = new PublishOptions(256)
@@ -114,6 +123,7 @@ public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
 
       publishOptions.UserProperties.Add(MqttPipelineHeaders.NodeUtf8, _nodeIdUtf8);
       publishOptions.UserProperties.Add(MqttPipelineHeaders.EventTypeUtf8, ResolveEventTypeUtf8(typeof(TEvent)));
+      AppendReplayHeaders(publishOptions);
 
       AddUtf8PropertyIfNonEmpty(publishOptions, MqttPipelineHeaders.CorrelationIdUtf8, context.CorrelationId);
       AddUtf8PropertyIfNonEmpty(publishOptions, MqttPipelineHeaders.TenantIdUtf8, context.Principal.TenantId);
@@ -126,8 +136,14 @@ public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
 
       if (result.Failed || result.Success.ReasonCode >= PubAckReasonCode.UnspecifiedError)
       {
+         var failureDetail = result.Failed
+            ? "transport failure"
+            : result.Success.ReasonCode.ToString();
+
          throw new InvalidOperationException(
-            string.Create(CultureInfo.InvariantCulture, $"Failed to publish distributed event to '{_eventsTopicPrefix}{trimmedTopic}'."));
+            string.Create(
+               CultureInfo.InvariantCulture,
+               $"Failed to publish distributed event to '{_eventsTopicPrefix}{trimmedTopic}' ({failureDetail})."));
       }
 
       Interlocked.Increment(ref _totalPublished);
@@ -141,13 +157,7 @@ public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
          return;
       }
 
-      lock (_keyLock)
-      {
-         if (_hmacKey is not null)
-         {
-            CryptographicOperations.ZeroMemory(_hmacKey);
-         }
-      }
+      _keyRing?.Dispose();
    }
 
    private byte[] ResolveFullTopicUtf8(string trimmedTopic)
@@ -184,6 +194,24 @@ public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
       return bytes;
    }
 
+   private void AppendReplayHeaders(PublishOptions options)
+   {
+      var nowUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
+      Span<byte> tsBuf = stackalloc byte[24];
+
+      if (Utf8Formatter.TryFormat(nowUnix, tsBuf, out var tsWritten))
+      {
+         options.UserProperties.Add(MqttPipelineHeaders.TimestampUtf8, tsBuf[..tsWritten]);
+      }
+
+      Span<byte> nonceRaw = stackalloc byte[NonceByteLength];
+      Span<byte> nonceHex = stackalloc byte[NonceByteLength * 2];
+
+      RandomNumberGenerator.Fill(nonceRaw);
+      Convert.TryToHexStringLower(nonceRaw, nonceHex, out _);
+      options.UserProperties.Add(MqttPipelineHeaders.NonceUtf8, nonceHex);
+   }
+
    private static void AddUtf8PropertyIfNonEmpty(
       PublishOptions options,
       ReadOnlySpan<byte> keyUtf8,
@@ -214,7 +242,7 @@ public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
       ReadOnlySpan<byte> topicUtf8,
       ReadOnlySpan<byte> payloadUtf8)
    {
-      if (_hmacKey is null)
+      if (_keyRing is null)
       {
          return;
       }
@@ -223,10 +251,9 @@ public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
 
       try
       {
-         lock (_keyLock)
+         if (!_keyRing.TryWriteSignature(topicUtf8, payloadUtf8, options.UserProperties, _signatureHeaderUtf8, sig))
          {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            MqttPipelineSignature.WriteSignatureUtf8(topicUtf8, payloadUtf8, _hmacKey, sig);
+            throw new ObjectDisposedException(nameof(MqttExternalEventBridge));
          }
 
          options.UserProperties.Add(_signatureHeaderUtf8, sig);

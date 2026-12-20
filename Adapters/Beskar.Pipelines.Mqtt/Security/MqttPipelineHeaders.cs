@@ -9,4 +9,6 @@ internal static class MqttPipelineHeaders
    public static readonly byte[] UserIdUtf8 = "pipeline.user_id"u8.ToArray();
    public static readonly byte[] LanguageUtf8 = "pipeline.language"u8.ToArray();
    public static readonly byte[] EventTypeUtf8 = "pipeline.event_type"u8.ToArray();
+   public static readonly byte[] TimestampUtf8 = "pipeline.ts"u8.ToArray();
+   public static readonly byte[] NonceUtf8 = "pipeline.nonce"u8.ToArray();
 }

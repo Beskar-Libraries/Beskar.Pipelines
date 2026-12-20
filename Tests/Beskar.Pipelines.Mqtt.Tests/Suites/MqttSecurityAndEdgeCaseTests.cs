@@ -170,12 +170,8 @@ public sealed class MqttSecurityAndEdgeCaseTests
          MqttPipelineSignature.WriteSignatureUtf8(topicUtf8, validPayload, wrongKeyBytes, wrongSig);
 
          var malformedPayload = Encoding.UTF8.GetBytes("{broken-json");
-         var malformedSig = new byte[MqttPipelineSignature.SignatureUtf8Length];
-         MqttPipelineSignature.WriteSignatureUtf8(topicUtf8, malformedPayload, keyBytes, malformedSig);
-
          var nullPayload = Encoding.UTF8.GetBytes("null");
-         var nullSig = new byte[MqttPipelineSignature.SignatureUtf8Length];
-         MqttPipelineSignature.WriteSignatureUtf8(topicUtf8, nullPayload, keyBytes, nullSig);
+         var nowTs = Encoding.UTF8.GetBytes(DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture));
 
          var p1 = new PublishOptions(128) { TopicUtf8Bytes = topicUtf8, Payload = new ReadOnlySequence<byte>(validPayload), QualityOfService = QualityOfServiceType.AtLeastOnce };
          p1.UserProperties.Add("x-beskar-signature"u8, goodSig);
@@ -187,10 +183,18 @@ public sealed class MqttSecurityAndEdgeCaseTests
          await pub.PublishAsync(p2);
 
          var p3 = new PublishOptions(128) { TopicUtf8Bytes = topicUtf8, Payload = new ReadOnlySequence<byte>(malformedPayload), QualityOfService = QualityOfServiceType.AtLeastOnce };
+         p3.UserProperties.Add(MqttPipelineHeaders.TimestampUtf8, nowTs);
+         p3.UserProperties.Add(MqttPipelineHeaders.NonceUtf8, "nonce-malformed-1"u8);
+         var malformedSig = new byte[MqttPipelineSignature.SignatureUtf8Length];
+         MqttPipelineSignature.WriteSignatureUtf8(topicUtf8, malformedPayload, p3.UserProperties, "x-beskar-signature"u8, keyBytes, malformedSig);
          p3.UserProperties.Add("x-beskar-signature"u8, malformedSig);
          await pub.PublishAsync(p3);
 
          var p4 = new PublishOptions(128) { TopicUtf8Bytes = topicUtf8, Payload = new ReadOnlySequence<byte>(nullPayload), QualityOfService = QualityOfServiceType.AtLeastOnce };
+         p4.UserProperties.Add(MqttPipelineHeaders.TimestampUtf8, nowTs);
+         p4.UserProperties.Add(MqttPipelineHeaders.NonceUtf8, "nonce-null-1"u8);
+         var nullSig = new byte[MqttPipelineSignature.SignatureUtf8Length];
+         MqttPipelineSignature.WriteSignatureUtf8(topicUtf8, nullPayload, p4.UserProperties, "x-beskar-signature"u8, keyBytes, nullSig);
          p4.UserProperties.Add("x-beskar-signature"u8, nullSig);
          await pub.PublishAsync(p4);
 

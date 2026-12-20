@@ -39,7 +39,7 @@ Console.WriteLine("=== Beskar.Pipelines Full-Stack Cluster Example (Pipelines + 
 Console.WriteLine();
 
 const string authKey = "beskar-cluster-session-signing-key-32b!";
-const string mqttSecret = "beskar-cluster-mqtt-hmac-secret";
+const string mqttSecret = "beskar-cluster-mqtt-hmac-secret-32b!";
 var endPoint = new MemoryEndPoint($"beskar-pipelines-fullstack-{Guid.NewGuid():N}");
 
 var broker = MqttServerFactory.CreateBuilder()

@@ -1,9 +1,11 @@
-using System.Security.Cryptography;
+using System.Buffers.Text;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Beskar.Mqtt.Common.Handlers.Contexts;
 using Beskar.Mqtt.Common.Interfaces;
 using Beskar.Mqtt.Protocol.Enums;
+using Beskar.Mqtt.Protocol.Models;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Mqtt.Options;
 using Beskar.Pipelines.Mqtt.Security;
@@ -12,21 +14,29 @@ using Beskar.Pipelines.Mqtt.Serialization;
 namespace Beskar.Pipelines.Mqtt.Bridge;
 
 /// <summary>
-/// Subscribes to distributed pipeline events over MQTT v5.0 with optional topic-bound HMAC-SHA256 verification,
-/// self-echo filtering, envelope extraction, and reflection-free deserialization.
+/// Subscribes to distributed pipeline events over MQTT v5.0 with optional canonical HMAC-SHA256 verification,
+/// replay protection, self-echo filtering, envelope extraction, and reflection-free deserialization.
 /// </summary>
 public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
 {
+   private const int MaxMetadataChars = 2048;
+   private const int MaxNonceBytes = 128;
+
    private readonly IMqttClient _client;
    private readonly IMqttEventSerializer _serializer;
    private readonly MqttPipelineOptions _options;
+   private readonly TimeProvider _timeProvider;
    private readonly string _eventsTopicPrefix;
    private readonly byte[] _signatureHeaderUtf8;
-   private readonly byte[]? _hmacKey;
-   private readonly Lock _keyLock = new();
+   private readonly MqttKeyRing? _keyRing;
+   private readonly int _maxPayloadBytes;
+   private readonly long _maxEventAgeSeconds;
+   private readonly long _maxClockSkewSeconds;
+   private readonly MqttEventNonceCache? _nonceCache;
    private readonly Lock _subsLock = new();
    private readonly HashSet<MqttSubscriptionHandle> _subscriptions = [];
 
+   private long _nextSubscriptionId;
    private long _totalReceived;
    private long _totalRejected;
    private int _disposed;
@@ -35,7 +45,8 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
    public MqttEventSubscriber(
       IMqttClient client,
       IMqttEventSerializer serializer,
-      MqttPipelineOptions? options = null)
+      MqttPipelineOptions? options = null,
+      TimeProvider? timeProvider = null)
    {
       ArgumentNullException.ThrowIfNull(client);
       ArgumentNullException.ThrowIfNull(serializer);
@@ -43,28 +54,50 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
       _client = client;
       _serializer = serializer;
       _options = options ?? new MqttPipelineOptions();
+      _timeProvider = timeProvider ?? TimeProvider.System;
 
       ArgumentException.ThrowIfNullOrWhiteSpace(_options.NodeId);
 
+      if (MqttPipelineSignature.ContainsControlOrNull(_options.NodeId.AsSpan()))
+      {
+         throw new ArgumentException("NodeId cannot contain control or null characters.", nameof(options));
+      }
+
+      ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.MaxPayloadBytes);
+
+      if (_options.MaxEventAge < TimeSpan.Zero)
+      {
+         throw new ArgumentOutOfRangeException(nameof(options), "MaxEventAge cannot be negative.");
+      }
+
+      if (_options.MaxClockSkew < TimeSpan.Zero)
+      {
+         throw new ArgumentOutOfRangeException(nameof(options), "MaxClockSkew cannot be negative.");
+      }
+
       var prefix = MqttPipelineSignature.NormalizePrefix(_options.TopicPrefix, nameof(options));
       _eventsTopicPrefix = $"{prefix}/events/";
+      _maxPayloadBytes = _options.MaxPayloadBytes;
+      _maxEventAgeSeconds = (long)_options.MaxEventAge.TotalSeconds;
+      _maxClockSkewSeconds = (long)_options.MaxClockSkew.TotalSeconds;
 
       var headerName = string.IsNullOrWhiteSpace(_options.SignatureHeaderName)
          ? "x-beskar-signature"
          : _options.SignatureHeaderName;
 
       _signatureHeaderUtf8 = Encoding.UTF8.GetBytes(headerName);
+      _keyRing = MqttKeyRing.CreateOptional(_options, nameof(options));
 
-      if (!string.IsNullOrEmpty(_options.HmacSecret))
+      if (_keyRing is not null && _maxEventAgeSeconds > 0 && _options.MaxTrackedEventNonces > 0)
       {
-         _hmacKey = Encoding.UTF8.GetBytes(_options.HmacSecret);
+         _nonceCache = new MqttEventNonceCache(_options.MaxTrackedEventNonces, _timeProvider);
       }
    }
 
    /// <summary>Total verified incoming distributed events delivered to handlers.</summary>
    public long TotalReceived => Volatile.Read(ref _totalReceived);
 
-   /// <summary>Total incoming messages rejected due to invalid HMAC signature or malformed payload.</summary>
+   /// <summary>Total incoming messages rejected due to invalid HMAC signature, replay violation, oversized payload, or malformed payload.</summary>
    public long TotalRejected => Volatile.Read(ref _totalRejected);
 
    /// <summary>Subscribes a typed handler to <c>{TopicPrefix}/events/{topicFilter}</c>.</summary>
@@ -89,6 +122,16 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
             catch (JsonException)
             {
                Reject(context, context.Message.Topic, PubAckReasonCode.PayloadFormatInvalid, "Malformed event JSON payload.");
+               return;
+            }
+            catch (FormatException)
+            {
+               Reject(context, context.Message.Topic, PubAckReasonCode.PayloadFormatInvalid, "Malformed event payload format.");
+               return;
+            }
+            catch (InvalidDataException)
+            {
+               Reject(context, context.Message.Topic, PubAckReasonCode.PayloadFormatInvalid, "Malformed event payload data.");
                return;
             }
 
@@ -124,7 +167,14 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
 
    /// <inheritdoc />
    public void Dispose()
-      => DisposeAsync().AsTask().GetAwaiter().GetResult();
+   {
+      var disposeTask = DisposeAsync();
+
+      if (!disposeTask.IsCompletedSuccessfully)
+      {
+         disposeTask.AsTask().GetAwaiter().GetResult();
+      }
+   }
 
    /// <inheritdoc />
    public async ValueTask DisposeAsync()
@@ -147,13 +197,8 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
          await active[i].DisposeAsync().ConfigureAwait(false);
       }
 
-      lock (_keyLock)
-      {
-         if (_hmacKey is not null)
-         {
-            CryptographicOperations.ZeroMemory(_hmacKey);
-         }
-      }
+      _keyRing?.Dispose();
+      _nonceCache?.Clear();
    }
 
    private async ValueTask<IAsyncDisposable> SubscribeCoreAsync(
@@ -164,17 +209,19 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
       ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
       ArgumentException.ThrowIfNullOrWhiteSpace(topicFilter);
 
-      var trimmedFilter = topicFilter.TrimStart('/');
+      var trimmedFilter = topicFilter.Trim('/');
 
-      if (string.IsNullOrWhiteSpace(trimmedFilter) || ContainsControlOrNull(trimmedFilter.AsSpan()))
+      if (string.IsNullOrWhiteSpace(trimmedFilter)
+         || !MqttPipelineSignature.IsValidTopicFilter(trimmedFilter.AsSpan()))
       {
-         throw new ArgumentException("Topic filter must be a valid MQTT topic filter.", nameof(topicFilter));
+         throw new ArgumentException("Topic filter must be a valid MQTT v5.0 topic filter.", nameof(topicFilter));
       }
 
       var fullFilter = _eventsTopicPrefix + trimmedFilter;
+      var subscriptionId = Interlocked.Increment(ref _nextSubscriptionId);
       var token = await _client.SubscribeTopicAsync(
          fullFilter,
-         (context, innerCt) => HandleIncomingAsync(context, dispatch, innerCt),
+         (context, innerCt) => HandleIncomingAsync(subscriptionId, context, dispatch, innerCt),
          _options.QualityOfService,
          ct).ConfigureAwait(false);
 
@@ -203,23 +250,42 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
    }
 
    private async ValueTask HandleIncomingAsync(
+      long subscriptionId,
       MessageReceiveContext context,
       Func<MqttEventEnvelope, MessageReceiveContext, CancellationToken, ValueTask> dispatch,
       CancellationToken ct)
    {
       if (Volatile.Read(ref _disposed) != 0)
       {
+         context.ReasonCode = PubAckReasonCode.UnspecifiedError;
          return;
       }
 
       var message = context.Message;
 
-      if (_hmacKey is not null && !VerifyIncomingSignature(context))
+      if (message.Payload.Length > _maxPayloadBytes)
+      {
+         Reject(context, message.Topic, PubAckReasonCode.QuotaExceeded, "Incoming event payload exceeds MaxPayloadBytes.");
+         return;
+      }
+
+      if (_keyRing is not null && !VerifyIncomingSignature(context))
       {
          return;
       }
 
-      MqttPipelineSignature.TryGetUserPropertyString(message.UserProperties, MqttPipelineHeaders.NodeUtf8, out var originNode);
+      MqttPipelineSignature.TryGetValidatedUserPropertyString(
+         message.UserProperties,
+         MqttPipelineHeaders.NodeUtf8,
+         MaxMetadataChars,
+         out var originNode,
+         out var invalidOriginNode);
+
+      if (invalidOriginNode)
+      {
+         Reject(context, message.Topic, PubAckReasonCode.PayloadFormatInvalid, "Malformed pipeline.node metadata header.");
+         return;
+      }
 
       if (_options.IgnoreOwnNodeEvents
          && !string.IsNullOrEmpty(originNode)
@@ -228,11 +294,16 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
          return;
       }
 
-      MqttPipelineSignature.TryGetUserPropertyString(message.UserProperties, MqttPipelineHeaders.CorrelationIdUtf8, out var correlationId);
-      MqttPipelineSignature.TryGetUserPropertyString(message.UserProperties, MqttPipelineHeaders.TenantIdUtf8, out var tenantId);
-      MqttPipelineSignature.TryGetUserPropertyString(message.UserProperties, MqttPipelineHeaders.UserIdUtf8, out var userId);
-      MqttPipelineSignature.TryGetUserPropertyString(message.UserProperties, MqttPipelineHeaders.LanguageUtf8, out var language);
-      MqttPipelineSignature.TryGetUserPropertyString(message.UserProperties, MqttPipelineHeaders.EventTypeUtf8, out var eventType);
+      if (_keyRing is not null && !VerifyReplayProtection(subscriptionId, context, originNode))
+      {
+         return;
+      }
+
+      if (!TryExtractMetadata(message, out var correlationId, out var tenantId, out var userId, out var language, out var eventType))
+      {
+         Reject(context, message.Topic, PubAckReasonCode.PayloadFormatInvalid, "Malformed or oversized event metadata header.");
+         return;
+      }
 
       var relativeTopic = message.Topic.StartsWith(_eventsTopicPrefix, StringComparison.Ordinal)
          ? message.Topic[_eventsTopicPrefix.Length..]
@@ -270,20 +341,18 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
          return false;
       }
 
-      bool valid;
+      var valid = _keyRing!.TryVerifySignature(
+         message.Topic.AsSpan(),
+         message.Payload.Span,
+         message.UserProperties,
+         _signatureHeaderUtf8,
+         candidateSig.Span,
+         out var isDisposed);
 
-      lock (_keyLock)
+      if (isDisposed)
       {
-         if (Volatile.Read(ref _disposed) != 0 || _hmacKey is null)
-         {
-            return false;
-         }
-
-         valid = MqttPipelineSignature.VerifySignature(
-            message.Topic.AsSpan(),
-            message.Payload.Span,
-            candidateSig.Span,
-            _hmacKey);
+         context.ReasonCode = PubAckReasonCode.UnspecifiedError;
+         return false;
       }
 
       if (!valid)
@@ -300,11 +369,159 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
       return true;
    }
 
+   private bool VerifyReplayProtection(long subscriptionId, MessageReceiveContext context, string? originNode)
+   {
+      if (_maxEventAgeSeconds <= 0)
+      {
+         return true;
+      }
+
+      var message = context.Message;
+      var nowUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
+      var hasTimestamp = MqttPipelineSignature.TryGetUserPropertyValue(
+         message.UserProperties,
+         MqttPipelineHeaders.TimestampUtf8,
+         out var tsRaw,
+         out var duplicateTs);
+
+      if (duplicateTs)
+      {
+         Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Duplicate event timestamp header (pipeline.ts).");
+         return false;
+      }
+
+      long eventTimestampUnix = nowUnix;
+
+      if (!hasTimestamp)
+      {
+         if (_options.RequireEventReplayHeaders)
+         {
+            Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Missing required event timestamp header (pipeline.ts).");
+            return false;
+         }
+      }
+      else
+      {
+         if (!Utf8Parser.TryParse(tsRaw.Span, out eventTimestampUnix, out var consumed) || consumed != tsRaw.Length)
+         {
+            Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Invalid event timestamp header (pipeline.ts).");
+            return false;
+         }
+
+         if (eventTimestampUnix < nowUnix - _maxEventAgeSeconds || eventTimestampUnix > nowUnix + _maxClockSkewSeconds)
+         {
+            Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Event timestamp is outside the allowed replay window.");
+            return false;
+         }
+      }
+
+      var hasNonce = MqttPipelineSignature.TryGetUserPropertyValue(
+         message.UserProperties,
+         MqttPipelineHeaders.NonceUtf8,
+         out var nonceRaw,
+         out var duplicateNonce);
+
+      if (duplicateNonce)
+      {
+         Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Duplicate event nonce header (pipeline.nonce).");
+         return false;
+      }
+
+      if (!hasNonce)
+      {
+         if (_options.RequireEventReplayHeaders && _nonceCache is not null)
+         {
+            Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Missing required event nonce header (pipeline.nonce).");
+            return false;
+         }
+
+         return true;
+      }
+
+      if (!MqttPipelineSignature.IsValidPrintableAsciiToken(nonceRaw.Span, MaxNonceBytes))
+      {
+         Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Invalid event nonce header (pipeline.nonce).");
+         return false;
+      }
+
+      if (_nonceCache is not null)
+      {
+         var nonceText = Encoding.ASCII.GetString(nonceRaw.Span);
+         var scopedKey = string.IsNullOrEmpty(originNode)
+            ? string.Create(CultureInfo.InvariantCulture, $"{subscriptionId}:0:|{nonceText}")
+            : string.Create(CultureInfo.InvariantCulture, $"{subscriptionId}:{originNode.Length}:{originNode}|{nonceText}");
+
+         var expiresAtUnix = eventTimestampUnix + _maxEventAgeSeconds + _maxClockSkewSeconds + 1L;
+
+         if (!_nonceCache.TryTrack(scopedKey, expiresAtUnix))
+         {
+            Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Replayed or saturated event nonce (pipeline.nonce).");
+            return false;
+         }
+      }
+
+      return true;
+   }
+
+   private static bool TryExtractMetadata(
+      MqttPublishMessage message,
+      out string? correlationId,
+      out string? tenantId,
+      out string? userId,
+      out string? language,
+      out string? eventType)
+   {
+      MqttPipelineSignature.TryGetValidatedUserPropertyString(
+         message.UserProperties,
+         MqttPipelineHeaders.CorrelationIdUtf8,
+         MaxMetadataChars,
+         out correlationId,
+         out var invalidCorr);
+
+      MqttPipelineSignature.TryGetValidatedUserPropertyString(
+         message.UserProperties,
+         MqttPipelineHeaders.TenantIdUtf8,
+         MaxMetadataChars,
+         out tenantId,
+         out var invalidTenant);
+
+      MqttPipelineSignature.TryGetValidatedUserPropertyString(
+         message.UserProperties,
+         MqttPipelineHeaders.UserIdUtf8,
+         MaxMetadataChars,
+         out userId,
+         out var invalidUser);
+
+      MqttPipelineSignature.TryGetValidatedUserPropertyString(
+         message.UserProperties,
+         MqttPipelineHeaders.LanguageUtf8,
+         MaxMetadataChars,
+         out language,
+         out var invalidLanguage);
+
+      MqttPipelineSignature.TryGetValidatedUserPropertyString(
+         message.UserProperties,
+         MqttPipelineHeaders.EventTypeUtf8,
+         MaxMetadataChars,
+         out eventType,
+         out var invalidEventType);
+
+      return !invalidCorr && !invalidTenant && !invalidUser && !invalidLanguage && !invalidEventType;
+   }
+
    private void Reject(MessageReceiveContext context, string topic, PubAckReasonCode reasonCode, string detail)
    {
       Interlocked.Increment(ref _totalRejected);
       context.ReasonCode = reasonCode;
-      _options.OnRejectedMessage?.Invoke(topic, detail);
+
+      try
+      {
+         _options.OnRejectedMessage?.Invoke(topic, detail);
+      }
+      catch
+      {
+         // ignored
+      }
    }
 
    private void RemoveSubscription(MqttSubscriptionHandle handle)
@@ -313,18 +530,5 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
       {
          _subscriptions.Remove(handle);
       }
-   }
-
-   private static bool ContainsControlOrNull(ReadOnlySpan<char> value)
-   {
-      for (var i = 0; i < value.Length; i++)
-      {
-         if (value[i] == '\0' || char.IsControl(value[i]))
-         {
-            return true;
-         }
-      }
-
-      return false;
    }
 }
