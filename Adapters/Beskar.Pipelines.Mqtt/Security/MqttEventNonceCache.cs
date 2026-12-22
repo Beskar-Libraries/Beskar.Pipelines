@@ -5,10 +5,9 @@ namespace Beskar.Pipelines.Mqtt.Security;
 internal sealed class MqttEventNonceCache
 {
    private readonly ConcurrentDictionary<string, long> _entries = new(StringComparer.Ordinal);
+   private readonly Lock _pruneLock = new();
    private readonly int _maxEntries;
    private readonly TimeProvider _timeProvider;
-
-   private int _pruneInProgress;
 
    public MqttEventNonceCache(int maxEntries, TimeProvider timeProvider)
    {
@@ -34,11 +33,24 @@ internal sealed class MqttEventNonceCache
 
       if (_entries.Count >= _maxEntries)
       {
-         TryPruneExpired(nowUnix);
-
-         if (_entries.Count >= _maxEntries)
+         lock (_pruneLock)
          {
-            return false;
+            if (_entries.TryGetValue(nonceKey, out existingExp))
+            {
+               return existingExp <= nowUnix && _entries.TryUpdate(nonceKey, expiresAtUnix, existingExp);
+            }
+
+            if (_entries.Count >= _maxEntries)
+            {
+               PruneExpiredUnderLock(nowUnix);
+
+               if (_entries.Count >= _maxEntries)
+               {
+                  return false;
+               }
+            }
+
+            return _entries.TryAdd(nonceKey, expiresAtUnix);
          }
       }
 
@@ -55,29 +67,20 @@ internal sealed class MqttEventNonceCache
       return false;
    }
 
+   public void Remove(string nonceKey, long expectedExpiresAtUnix)
+      => _entries.TryRemove(new KeyValuePair<string, long>(nonceKey, expectedExpiresAtUnix));
+
    public void Clear()
       => _entries.Clear();
 
-   private void TryPruneExpired(long nowUnix)
+   private void PruneExpiredUnderLock(long nowUnix)
    {
-      if (Interlocked.CompareExchange(ref _pruneInProgress, 1, 0) != 0)
+      foreach (var pair in _entries)
       {
-         return;
-      }
-
-      try
-      {
-         foreach (var pair in _entries)
+         if (pair.Value <= nowUnix)
          {
-            if (pair.Value <= nowUnix)
-            {
-               _entries.TryRemove(pair);
-            }
+            _entries.TryRemove(pair);
          }
-      }
-      finally
-      {
-         Volatile.Write(ref _pruneInProgress, 0);
       }
    }
 }

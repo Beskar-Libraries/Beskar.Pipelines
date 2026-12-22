@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Beskar.Mqtt.Common.Builders.Common;
@@ -51,7 +52,9 @@ internal sealed class MqttKeyRing : IDisposable
       if (ring is null)
       {
          throw new ArgumentException(
-            $"An HMAC secret of at least {MqttPipelineOptions.MinimumHmacSecretBytes} bytes is required.",
+            string.Create(
+               CultureInfo.InvariantCulture,
+               $"An HMAC secret of at least {MqttPipelineOptions.MinimumHmacSecretBytes} bytes is required."),
             paramName);
       }
 
@@ -69,40 +72,54 @@ internal sealed class MqttKeyRing : IDisposable
 
       if (primary.Length < MqttPipelineOptions.MinimumHmacSecretBytes)
       {
+         CryptographicOperations.ZeroMemory(primary);
          throw new ArgumentException(
-            $"MQTT HMAC secret must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} UTF-8 bytes.",
+            string.Create(
+               CultureInfo.InvariantCulture,
+               $"MQTT HMAC secret must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} UTF-8 bytes."),
             paramName);
       }
 
       var keys = new List<byte[]>(1 + (previousHmacSecrets?.Count ?? 0)) { primary };
 
-      if (previousHmacSecrets is not null)
+      try
       {
-         for (var i = 0; i < previousHmacSecrets.Count; i++)
+         if (previousHmacSecrets is not null)
          {
-            var prev = previousHmacSecrets[i];
-
-            if (string.IsNullOrWhiteSpace(prev))
+            for (var i = 0; i < previousHmacSecrets.Count; i++)
             {
-               throw new ArgumentException(
-                  "Previous MQTT HMAC secrets cannot be null or whitespace.",
-                  nameof(previousHmacSecrets));
+               var prev = previousHmacSecrets[i];
+
+               if (string.IsNullOrWhiteSpace(prev))
+               {
+                  throw new ArgumentException(
+                     "Previous MQTT HMAC secrets cannot be null or whitespace.",
+                     nameof(previousHmacSecrets));
+               }
+
+               var bytes = Encoding.UTF8.GetBytes(prev);
+
+               if (bytes.Length < MqttPipelineOptions.MinimumHmacSecretBytes)
+               {
+                  CryptographicOperations.ZeroMemory(bytes);
+                  throw new ArgumentException(
+                     string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Previous MQTT HMAC secrets must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} UTF-8 bytes."),
+                     nameof(previousHmacSecrets));
+               }
+
+               keys.Add(bytes);
             }
-
-            var bytes = Encoding.UTF8.GetBytes(prev);
-
-            if (bytes.Length < MqttPipelineOptions.MinimumHmacSecretBytes)
-            {
-               throw new ArgumentException(
-                  $"Previous MQTT HMAC secrets must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} UTF-8 bytes.",
-                  nameof(previousHmacSecrets));
-            }
-
-            keys.Add(bytes);
          }
-      }
 
-      return new MqttKeyRing(primary, [.. keys]);
+         return new MqttKeyRing(primary, [.. keys]);
+      }
+      catch
+      {
+         ZeroKeyList(keys);
+         throw;
+      }
    }
 
    public bool TryWriteSignature(
@@ -230,7 +247,9 @@ internal sealed class MqttKeyRing : IDisposable
          if (options.HmacSecretBytes.Length < MqttPipelineOptions.MinimumHmacSecretBytes)
          {
             throw new ArgumentException(
-               $"MQTT HMAC secret bytes must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} bytes.",
+               string.Create(
+                  CultureInfo.InvariantCulture,
+                  $"MQTT HMAC secret bytes must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} bytes."),
                paramName);
          }
 
@@ -251,8 +270,11 @@ internal sealed class MqttKeyRing : IDisposable
 
       if (primaryBytes.Length < MqttPipelineOptions.MinimumHmacSecretBytes)
       {
+         CryptographicOperations.ZeroMemory(primaryBytes);
          throw new ArgumentException(
-            $"MQTT HMAC secret must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} UTF-8 bytes.",
+            string.Create(
+               CultureInfo.InvariantCulture,
+               $"MQTT HMAC secret must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} UTF-8 bytes."),
             paramName);
       }
 
@@ -288,51 +310,72 @@ internal sealed class MqttKeyRing : IDisposable
    {
       var keys = new List<byte[]>(1 + prevStrings.Length + prevBytes.Length) { primaryKey };
 
-      for (var i = 0; i < prevBytes.Length; i++)
+      try
       {
-         var candidate = prevBytes[i];
-
-         if (candidate.IsEmpty)
+         for (var i = 0; i < prevBytes.Length; i++)
          {
-            continue;
+            var candidate = prevBytes[i];
+
+            if (candidate.IsEmpty)
+            {
+               continue;
+            }
+
+            if (candidate.Length < MqttPipelineOptions.MinimumHmacSecretBytes)
+            {
+               throw new ArgumentException(
+                  string.Create(
+                     CultureInfo.InvariantCulture,
+                     $"Previous MQTT HMAC secret bytes must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} bytes."),
+                  paramName);
+            }
+
+            keys.Add(candidate.ToArray());
          }
 
-         if (candidate.Length < MqttPipelineOptions.MinimumHmacSecretBytes)
+         for (var i = 0; i < prevStrings.Length; i++)
          {
-            throw new ArgumentException(
-               $"Previous MQTT HMAC secret bytes must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} bytes.",
-               paramName);
+            var prev = prevStrings[i];
+
+            if (string.IsNullOrEmpty(prev))
+            {
+               continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(prev))
+            {
+               throw new ArgumentException("Previous MQTT HMAC secrets cannot be whitespace.", paramName);
+            }
+
+            var bytes = Encoding.UTF8.GetBytes(prev);
+
+            if (bytes.Length < MqttPipelineOptions.MinimumHmacSecretBytes)
+            {
+               CryptographicOperations.ZeroMemory(bytes);
+               throw new ArgumentException(
+                  string.Create(
+                     CultureInfo.InvariantCulture,
+                     $"Previous MQTT HMAC secrets must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} UTF-8 bytes."),
+                  paramName);
+            }
+
+            keys.Add(bytes);
          }
 
-         keys.Add(candidate.ToArray());
+         return [.. keys];
       }
-
-      for (var i = 0; i < prevStrings.Length; i++)
+      catch
       {
-         var prev = prevStrings[i];
-
-         if (string.IsNullOrEmpty(prev))
-         {
-            continue;
-         }
-
-         if (string.IsNullOrWhiteSpace(prev))
-         {
-            throw new ArgumentException("Previous MQTT HMAC secrets cannot be whitespace.", paramName);
-         }
-
-         var bytes = Encoding.UTF8.GetBytes(prev);
-
-         if (bytes.Length < MqttPipelineOptions.MinimumHmacSecretBytes)
-         {
-            throw new ArgumentException(
-               $"Previous MQTT HMAC secrets must be at least {MqttPipelineOptions.MinimumHmacSecretBytes} UTF-8 bytes.",
-               paramName);
-         }
-
-         keys.Add(bytes);
+         ZeroKeyList(keys);
+         throw;
       }
+   }
 
-      return [.. keys];
+   private static void ZeroKeyList(List<byte[]> keys)
+   {
+      for (var i = 0; i < keys.Count; i++)
+      {
+         CryptographicOperations.ZeroMemory(keys[i]);
+      }
    }
 }

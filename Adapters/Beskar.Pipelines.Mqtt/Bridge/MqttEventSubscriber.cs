@@ -81,9 +81,7 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
       _maxEventAgeSeconds = (long)_options.MaxEventAge.TotalSeconds;
       _maxClockSkewSeconds = (long)_options.MaxClockSkew.TotalSeconds;
 
-      var headerName = string.IsNullOrWhiteSpace(_options.SignatureHeaderName)
-         ? "x-beskar-signature"
-         : _options.SignatureHeaderName;
+      var headerName = MqttPipelineSignature.NormalizeSignatureHeaderName(_options.SignatureHeaderName, nameof(options));
 
       _signatureHeaderUtf8 = Encoding.UTF8.GetBytes(headerName);
       _keyRing = MqttKeyRing.CreateOptional(_options, nameof(options));
@@ -113,6 +111,12 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
          topicFilter,
          async (envelope, context, token) =>
          {
+            if (context.Message.Payload.IsEmpty)
+            {
+               Reject(context, context.Message.Topic, PubAckReasonCode.PayloadFormatInvalid, "Event payload cannot be empty.");
+               return;
+            }
+
             TEvent? deserialized;
 
             try
@@ -192,13 +196,38 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
          _subscriptions.Clear();
       }
 
-      for (var i = 0; i < active.Length; i++)
+      try
       {
-         await active[i].DisposeAsync().ConfigureAwait(false);
-      }
+         List<Exception>? exceptions = null;
 
-      _keyRing?.Dispose();
-      _nonceCache?.Clear();
+         for (var i = 0; i < active.Length; i++)
+         {
+            try
+            {
+               await active[i].DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+               exceptions ??= [];
+               exceptions.Add(ex);
+            }
+         }
+
+         if (exceptions is { Count: 1 })
+         {
+            throw exceptions[0];
+         }
+
+         if (exceptions is { Count: > 1 })
+         {
+            throw new AggregateException(exceptions);
+         }
+      }
+      finally
+      {
+         _keyRing?.Dispose();
+         _nonceCache?.Clear();
+      }
    }
 
    private async ValueTask<IAsyncDisposable> SubscribeCoreAsync(
@@ -269,6 +298,26 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
          return;
       }
 
+      if (message.Retain)
+      {
+         Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Incoming distributed event cannot be retained.");
+         return;
+      }
+
+      if (MqttPipelineSignature.TryGetUserPropertyValue(message.UserProperties, MqttPipelineHeaders.RetainUtf8, out var retainRaw, out var duplicateRetain))
+      {
+         if (!retainRaw.Span.SequenceEqual(MqttPipelineHeaders.RetainFalseUtf8))
+         {
+            Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Invalid event retain metadata header (pipeline.retain).");
+            return;
+         }
+      }
+      else if (duplicateRetain)
+      {
+         Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Duplicate event retain metadata header (pipeline.retain).");
+         return;
+      }
+
       if (_keyRing is not null && !VerifyIncomingSignature(context))
       {
          return;
@@ -294,14 +343,17 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
          return;
       }
 
-      if (_keyRing is not null && !VerifyReplayProtection(subscriptionId, context, originNode))
-      {
-         return;
-      }
-
       if (!TryExtractMetadata(message, out var correlationId, out var tenantId, out var userId, out var language, out var eventType))
       {
          Reject(context, message.Topic, PubAckReasonCode.PayloadFormatInvalid, "Malformed or oversized event metadata header.");
+         return;
+      }
+
+      string? trackedNonceKey = null;
+      var trackedNonceExpiresAtUnix = 0L;
+
+      if (_keyRing is not null && !VerifyReplayProtection(subscriptionId, context, originNode, out trackedNonceKey, out trackedNonceExpiresAtUnix))
+      {
          return;
       }
 
@@ -319,7 +371,19 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
          language,
          eventType);
 
-      await dispatch(envelope, context, ct).ConfigureAwait(false);
+      try
+      {
+         await dispatch(envelope, context, ct).ConfigureAwait(false);
+      }
+      catch
+      {
+         if (trackedNonceKey is not null)
+         {
+            _nonceCache?.Remove(trackedNonceKey, trackedNonceExpiresAtUnix);
+         }
+
+         throw;
+      }
    }
 
    private bool VerifyIncomingSignature(MessageReceiveContext context)
@@ -369,8 +433,16 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
       return true;
    }
 
-   private bool VerifyReplayProtection(long subscriptionId, MessageReceiveContext context, string? originNode)
+   private bool VerifyReplayProtection(
+      long subscriptionId,
+      MessageReceiveContext context,
+      string? originNode,
+      out string? trackedNonceKey,
+      out long trackedNonceExpiresAtUnix)
    {
+      trackedNonceKey = null;
+      trackedNonceExpiresAtUnix = 0;
+
       if (_maxEventAgeSeconds <= 0)
       {
          return true;
@@ -458,6 +530,9 @@ public sealed class MqttEventSubscriber : IAsyncDisposable, IDisposable
             Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Replayed or saturated event nonce (pipeline.nonce).");
             return false;
          }
+
+         trackedNonceKey = scopedKey;
+         trackedNonceExpiresAtUnix = expiresAtUnix;
       }
 
       return true;

@@ -72,9 +72,7 @@ public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
       _nodeIdUtf8 = Encoding.UTF8.GetBytes(_options.NodeId);
       _maxPayloadBytes = _options.MaxPayloadBytes;
 
-      var headerName = string.IsNullOrWhiteSpace(_options.SignatureHeaderName)
-         ? "x-beskar-signature"
-         : _options.SignatureHeaderName;
+      var headerName = MqttPipelineSignature.NormalizeSignatureHeaderName(_options.SignatureHeaderName, nameof(options));
 
       _signatureHeaderUtf8 = Encoding.UTF8.GetBytes(headerName);
       _keyRing = MqttKeyRing.CreateOptional(_options, nameof(options));
@@ -123,6 +121,7 @@ public sealed class MqttExternalEventBridge : IExternalEventBridge, IDisposable
 
       publishOptions.UserProperties.Add(MqttPipelineHeaders.NodeUtf8, _nodeIdUtf8);
       publishOptions.UserProperties.Add(MqttPipelineHeaders.EventTypeUtf8, ResolveEventTypeUtf8(typeof(TEvent)));
+      publishOptions.UserProperties.Add(MqttPipelineHeaders.RetainUtf8, MqttPipelineHeaders.RetainFalseUtf8);
       AppendReplayHeaders(publishOptions);
 
       AddUtf8PropertyIfNonEmpty(publishOptions, MqttPipelineHeaders.CorrelationIdUtf8, context.CorrelationId);

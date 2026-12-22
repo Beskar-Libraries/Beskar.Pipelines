@@ -15,7 +15,7 @@ internal static class MqttPipelineSignature
    internal const int MaxUserPropertyCount = 128;
    internal const int MaxUserPropertyTotalBytes = 65_536;
 
-   private static ReadOnlySpan<byte> CanonicalDomainPrefix => "beskar-mqtt-v2\0"u8;
+   private static ReadOnlySpan<byte> CanonicalDomainPrefix => "beskar-mqtt-v3\0"u8;
 
    public static void WriteSignatureUtf8(
       ReadOnlySpan<byte> topicUtf8,
@@ -361,6 +361,26 @@ internal static class MqttPipelineSignature
 
       value = decoded;
       return true;
+   }
+
+   public static string NormalizeSignatureHeaderName(string? signatureHeaderName, string paramName)
+   {
+      if (string.IsNullOrWhiteSpace(signatureHeaderName))
+      {
+         return "x-beskar-signature";
+      }
+
+      if (ContainsControlOrNull(signatureHeaderName.AsSpan()))
+      {
+         throw new ArgumentException("SignatureHeaderName cannot contain control or null characters.", paramName);
+      }
+
+      if (signatureHeaderName.StartsWith("pipeline.", StringComparison.OrdinalIgnoreCase))
+      {
+         throw new ArgumentException("SignatureHeaderName cannot use the reserved 'pipeline.' prefix.", paramName);
+      }
+
+      return signatureHeaderName;
    }
 
    public static string NormalizePrefix(string topicPrefix, string paramName)

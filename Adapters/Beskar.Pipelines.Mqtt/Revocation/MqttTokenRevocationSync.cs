@@ -24,6 +24,9 @@ namespace Beskar.Pipelines.Mqtt.Revocation;
 /// </summary>
 public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDisposable, IDisposable
 {
+   private static readonly long MaxDateTimeOffsetUnixSeconds = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+   private static readonly long MaxRetryDelayTicks = TimeSpan.FromMinutes(5).Ticks;
+
    private readonly IMqttClient _client;
    private readonly ITokenRevocationStore _inner;
    private readonly TimeProvider _timeProvider;
@@ -46,9 +49,11 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
    private readonly CancellationTokenSource _disposeCts = new();
 
    private IAsyncDisposable? _subscription;
+   private IDisposable? _connectedRegistration;
    private Task? _pumpTask;
    private TaskCompletionSource? _idleSignal;
    private int _pendingBackgroundPublishes;
+   private int _started;
    private long _totalPublished;
    private long _totalApplied;
    private long _totalRejected;
@@ -84,9 +89,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       _nodeIdUtf8 = Encoding.UTF8.GetBytes(_options.NodeId);
       _maxPayloadBytes = _options.MaxPayloadBytes;
 
-      var headerName = string.IsNullOrWhiteSpace(_options.SignatureHeaderName)
-         ? "x-beskar-signature"
-         : _options.SignatureHeaderName;
+      var headerName = MqttPipelineSignature.NormalizeSignatureHeaderName(_options.SignatureHeaderName, nameof(options));
 
       _signatureHeaderUtf8 = Encoding.UTF8.GetBytes(headerName);
       _keyRing = MqttKeyRing.CreateOptional(_options, nameof(options));
@@ -187,6 +190,105 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
             await token.DisposeAsync().ConfigureAwait(false);
             throw new ObjectDisposedException(nameof(MqttTokenRevocationSync));
          }
+
+         EnsureConnectedHandlerRegistered();
+         Volatile.Write(ref _started, 1);
+      }
+      finally
+      {
+         if (acquired)
+         {
+            _startGate.Release();
+         }
+
+         linkedCts?.Dispose();
+      }
+   }
+
+   /// <summary>Replaces the revocation topic subscription so retained revocations re-hydrate cleanly after a broker restart or clean-session reconnect.</summary>
+   public async ValueTask ResubscribeAsync(CancellationToken ct = default)
+   {
+      ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+      CancellationTokenSource? linkedCts = null;
+      var acquired = false;
+
+      try
+      {
+         try
+         {
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            await _startGate.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+            acquired = true;
+         }
+         catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
+         {
+            throw new ObjectDisposedException(nameof(MqttTokenRevocationSync));
+         }
+         catch (OperationCanceledException) when (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) != 0)
+         {
+            throw new ObjectDisposedException(nameof(MqttTokenRevocationSync));
+         }
+
+         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+         IAsyncDisposable? oldSub;
+
+         lock (_stateLock)
+         {
+            oldSub = _subscription;
+            _subscription = null;
+         }
+
+         if (oldSub is not null)
+         {
+            try
+            {
+               await oldSub.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+               // ignored
+            }
+         }
+
+         IAsyncDisposable token;
+
+         try
+         {
+            token = await _client.SubscribeTopicAsync(
+               _wildcardFilter,
+               HandleIncomingRevocationAsync,
+               _options.QualityOfService,
+               linkedCts.Token).ConfigureAwait(false);
+         }
+         catch (Exception) when (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) != 0)
+         {
+            throw new ObjectDisposedException(nameof(MqttTokenRevocationSync));
+         }
+
+         var shouldDisposeToken = false;
+
+         lock (_stateLock)
+         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+               shouldDisposeToken = true;
+            }
+            else
+            {
+               _subscription = token;
+            }
+         }
+
+         if (shouldDisposeToken)
+         {
+            await token.DisposeAsync().ConfigureAwait(false);
+            throw new ObjectDisposedException(nameof(MqttTokenRevocationSync));
+         }
+
+         EnsureConnectedHandlerRegistered();
+         Volatile.Write(ref _started, 1);
       }
       finally
       {
@@ -218,7 +320,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
          return;
       }
 
-      var expUnix = expiresAtUtc.ToUnixTimeSeconds();
+      var expUnix = ComputeExpiryUnixSeconds(expiresAtUtc);
 
       if (expUnix <= _timeProvider.GetUtcNow().ToUnixTimeSeconds())
       {
@@ -260,7 +362,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
 
       _inner.Revoke(tokenId, expiresAtUtc);
 
-      var expUnix = expiresAtUtc.ToUnixTimeSeconds();
+      var expUnix = ComputeExpiryUnixSeconds(expiresAtUtc);
 
       if (expUnix <= _timeProvider.GetUtcNow().ToUnixTimeSeconds())
       {
@@ -317,6 +419,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       _disposeCts.Cancel();
 
       IAsyncDisposable? sub;
+      IDisposable? connectedReg;
       Task? pump;
 
       await _startGate.WaitAsync().ConfigureAwait(false);
@@ -327,6 +430,8 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
          {
             sub = _subscription;
             _subscription = null;
+            connectedReg = _connectedRegistration;
+            _connectedRegistration = null;
             pump = _pumpTask;
          }
       }
@@ -335,27 +440,35 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
          _startGate.Release();
       }
 
-      if (pump is not null)
+      try
       {
-         try
+         if (pump is not null)
          {
-            await pump.ConfigureAwait(false);
+            try
+            {
+               await pump.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+               // ignored
+            }
          }
-         catch (OperationCanceledException)
+
+         ForceSignalIdle();
+
+         connectedReg?.Dispose();
+
+         if (sub is not null)
          {
+            await sub.DisposeAsync().ConfigureAwait(false);
          }
       }
-
-      ForceSignalIdle();
-
-      if (sub is not null)
+      finally
       {
-         await sub.DisposeAsync().ConfigureAwait(false);
+         _startGate.Dispose();
+         _disposeCts.Dispose();
+         _keyRing?.Dispose();
       }
-
-      _startGate.Dispose();
-      _disposeCts.Dispose();
-      _keyRing?.Dispose();
    }
 
    private void EnsurePumpStarted()
@@ -404,6 +517,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)
       {
+         // ignored
       }
       finally
       {
@@ -427,16 +541,98 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
          {
             throw;
          }
-         catch when (attempt < _maxPublishRetries)
+         catch (ArgumentException)
+         {
+            throw;
+         }
+         catch (ObjectDisposedException)
+         {
+            throw;
+         }
+         catch (Exception ex) when (attempt < _maxPublishRetries && IsTransientPublishFailure(ex))
          {
             if (_retryBaseDelay > TimeSpan.Zero)
             {
-               var multiplier = 1 << Math.Min(attempt, 10);
-               var delay = TimeSpan.FromTicks(_retryBaseDelay.Ticks * multiplier);
-               await Task.Delay(delay, _timeProvider, ct).ConfigureAwait(false);
+               var multiplier = 1L << Math.Min(attempt, 10);
+               var baseTicks = Math.Min(_retryBaseDelay.Ticks, MaxRetryDelayTicks);
+               var delayTicks = Math.Min(baseTicks * multiplier, MaxRetryDelayTicks);
+               await Task.Delay(TimeSpan.FromTicks(delayTicks), _timeProvider, ct).ConfigureAwait(false);
             }
          }
       }
+   }
+
+   private static bool IsTransientPublishFailure(Exception ex)
+   {
+      if (ex is InvalidOperationException ioe)
+      {
+         var msg = ioe.Message;
+
+         if (msg.Contains("MaxPayloadBytes", StringComparison.Ordinal)
+            || msg.Contains("maximum capacity", StringComparison.OrdinalIgnoreCase)
+            || msg.Contains("NotAuthorized", StringComparison.Ordinal)
+            || msg.Contains("TopicNameInvalid", StringComparison.Ordinal)
+            || msg.Contains("PayloadFormatInvalid", StringComparison.Ordinal)
+            || msg.Contains("PacketTooLarge", StringComparison.Ordinal))
+         {
+            return false;
+         }
+      }
+
+      return true;
+   }
+
+   private void EnsureConnectedHandlerRegistered()
+   {
+      lock (_stateLock)
+      {
+         if (_connectedRegistration is null && Volatile.Read(ref _disposed) == 0)
+         {
+            _connectedRegistration = _client.AddConnectedHandler(HandleClientConnectedAsync);
+         }
+      }
+   }
+
+   private ValueTask HandleClientConnectedAsync(ClientConnectedContext context, CancellationToken ct)
+   {
+      if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _started) == 0)
+      {
+         return ValueTask.CompletedTask;
+      }
+
+      return ResubscribeOnReconnectAsync(ct);
+   }
+
+   private async ValueTask ResubscribeOnReconnectAsync(CancellationToken ct)
+   {
+      try
+      {
+         await ResubscribeAsync(ct).ConfigureAwait(false);
+      }
+      catch (ObjectDisposedException)
+      {
+         // ignored
+      }
+      catch (OperationCanceledException)
+      {
+         // ignored
+      }
+      catch (Exception ex)
+      {
+         InvokeBackgroundPublishError(string.Empty, ex);
+      }
+   }
+
+   private static long ComputeExpiryUnixSeconds(DateTimeOffset expiresAtUtc)
+   {
+      var expUnix = expiresAtUtc.ToUnixTimeSeconds();
+
+      if (expiresAtUtc.UtcTicks % TimeSpan.TicksPerSecond != 0 && expUnix < MaxDateTimeOffsetUnixSeconds)
+      {
+         expUnix++;
+      }
+
+      return expUnix;
    }
 
    private async ValueTask PublishRevocationAsync(string tokenId, long expiresAtUnix, CancellationToken ct)
@@ -478,6 +674,17 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       };
 
       publishOptions.UserProperties.Add(MqttPipelineHeaders.NodeUtf8, _nodeIdUtf8);
+      publishOptions.UserProperties.Add(
+         MqttPipelineHeaders.RetainUtf8,
+         _options.RetainRevocations ? MqttPipelineHeaders.RetainTrueUtf8 : MqttPipelineHeaders.RetainFalseUtf8);
+
+      Span<byte> ttlBuf = stackalloc byte[16];
+
+      if (Utf8Formatter.TryFormat(effectiveExpiryInterval, ttlBuf, out var ttlWritten))
+      {
+         publishOptions.UserProperties.Add(MqttPipelineHeaders.ExpiryIntervalUtf8, ttlBuf[..ttlWritten]);
+      }
+
       AppendSignatureIfConfigured(publishOptions, topicUtf8, payloadBuffer.WrittenSpan);
 
       var result = await _client.PublishAsync(publishOptions, ct).ConfigureAwait(false);
@@ -515,6 +722,40 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
 
       if (_keyRing is not null && !VerifyIncomingSignature(context))
       {
+         return ValueTask.CompletedTask;
+      }
+
+      if (MqttPipelineSignature.TryGetUserPropertyValue(message.UserProperties, MqttPipelineHeaders.RetainUtf8, out var retainRaw, out var duplicateRetain))
+      {
+         var isTrue = retainRaw.Span.SequenceEqual(MqttPipelineHeaders.RetainTrueUtf8);
+         var isFalse = !isTrue && retainRaw.Span.SequenceEqual(MqttPipelineHeaders.RetainFalseUtf8);
+
+         if ((!isTrue && !isFalse) || (isFalse && message.Retain))
+         {
+            Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Invalid revocation retain metadata header (pipeline.retain).");
+            return ValueTask.CompletedTask;
+         }
+      }
+      else if (duplicateRetain)
+      {
+         Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Duplicate revocation retain metadata header (pipeline.retain).");
+         return ValueTask.CompletedTask;
+      }
+
+      if (MqttPipelineSignature.TryGetUserPropertyValue(message.UserProperties, MqttPipelineHeaders.ExpiryIntervalUtf8, out var ttlRaw, out var duplicateTtl))
+      {
+         if (!Utf8Parser.TryParse(ttlRaw.Span, out uint parsedTtl, out var consumed)
+            || consumed != ttlRaw.Length
+            || parsedTtl == 0
+            || parsedTtl > _maxRevocationLifetimeSeconds)
+         {
+            Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Invalid revocation TTL metadata header (pipeline.ttl).");
+            return ValueTask.CompletedTask;
+         }
+      }
+      else if (duplicateTtl)
+      {
+         Reject(context, message.Topic, PubAckReasonCode.NotAuthorized, "Duplicate revocation TTL metadata header (pipeline.ttl).");
          return ValueTask.CompletedTask;
       }
 
@@ -688,6 +929,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       }
       catch
       {
+         // ignored
       }
    }
 
@@ -702,6 +944,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       }
       catch
       {
+         // ignored
       }
    }
 
@@ -747,7 +990,7 @@ public sealed class MqttTokenRevocationSync : ITokenRevocationStore, IAsyncDispo
       return true;
    }
 
-   private static bool TryParseRevocationPayload(
+   internal static bool TryParseRevocationPayload(
       ReadOnlySpan<byte> payload,
       out string? tokenId,
       out long expiresAtUnix)
