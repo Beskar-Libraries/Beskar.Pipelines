@@ -5,4 +5,6 @@ namespace Beskar.Pipelines.Generator.Models;
 internal readonly record struct CompilationCodeInfoSpec(
    string AssemblyIdentifier,
    bool HasAspNetCoreAdapter,
-   SequenceArray<StageSpec> ExternalStages);
+   bool UseGenericConvenienceAlias,
+   SequenceArray<StageSpec> ExternalStages,
+   SequenceArray<DistributedEventSpec> ReferencedDistributedEvents);

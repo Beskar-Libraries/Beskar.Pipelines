@@ -291,6 +291,7 @@ public sealed partial class PipelineGenerator
 
       var hasAspNetCoreAdapter = compilation.GetTypeByMetadataName(AspNetBindingHelperMetadata) is not null;
       var externalStages = new List<StageSpec>(KnownStageMetadataNames.Length);
+      var referencedDistributedEvents = new List<DistributedEventSpec>();
       var ignoredExternalDiagnostics = new List<DiagnosticSpec>();
       var localDiagnostics = new List<DiagnosticSpec>();
 
@@ -325,18 +326,135 @@ public sealed partial class PipelineGenerator
 
       referencedAssemblies.Sort(static (a, b) => string.CompareOrdinal(a.Identity.Name, b.Identity.Name));
 
+      var hasOutgoingInternalsVisibleTo = HasInternalsVisibleToAttribute(compilation.Assembly);
+      var hasIncomingFriendAssembly = false;
+
       for (var i = 0; i < referencedAssemblies.Count; i++)
       {
          ct.ThrowIfCancellationRequested();
-         DiscoverReferencedExportedStages(compilation, referencedAssemblies[i], externalStages, ignoredExternalDiagnostics, ct);
+         var refAssembly = referencedAssemblies[i];
+         DiscoverReferencedExportedStages(compilation, refAssembly, externalStages, ignoredExternalDiagnostics, ct);
+         DiscoverReferencedDistributedEvents(compilation, refAssembly, referencedDistributedEvents, ct);
+
+         if (refAssembly.GivesAccessTo(compilation.Assembly))
+         {
+            hasIncomingFriendAssembly = true;
+         }
       }
+
+      var useGenericConvenienceAlias = hasOutgoingInternalsVisibleTo && !hasIncomingFriendAssembly;
 
       var codeInfo = new CompilationCodeInfoSpec(
          assemblyIdentifier,
          hasAspNetCoreAdapter,
-         new SequenceArray<StageSpec>(externalStages.ToArray()));
+         useGenericConvenienceAlias,
+         new SequenceArray<StageSpec>(externalStages.ToArray()),
+         new SequenceArray<DistributedEventSpec>(referencedDistributedEvents.ToArray()));
 
       return new CompilationInfoSpec(codeInfo, new SequenceArray<DiagnosticSpec>(localDiagnostics.ToArray()));
+   }
+
+   private static void DiscoverReferencedDistributedEvents(
+      Compilation compilation,
+      IAssemblySymbol assembly,
+      List<DistributedEventSpec> distributedEvents,
+      CancellationToken ct)
+   {
+      if (string.Equals(assembly.Identity.Name, ContractsAssemblySimpleName, StringComparison.Ordinal)
+         || string.Equals(assembly.Identity.Name, "Beskar.Pipelines", StringComparison.Ordinal)
+         || !ReferencesContractsAssembly(assembly))
+      {
+         return;
+      }
+
+      var stack = new Stack<INamespaceOrTypeSymbol>();
+      stack.Push(assembly.GlobalNamespace);
+
+      while (stack.Count > 0)
+      {
+         ct.ThrowIfCancellationRequested();
+         var current = stack.Pop();
+
+         if (current is INamespaceSymbol ns)
+         {
+            var subNamespaces = ns.GetNamespaceMembers();
+
+            foreach (var childNs in subNamespaces)
+            {
+               stack.Push(childNs);
+            }
+
+            var types = ns.GetTypeMembers();
+
+            for (var i = 0; i < types.Length; i++)
+            {
+               stack.Push(types[i]);
+            }
+         }
+         else if (current is INamedTypeSymbol type)
+         {
+            var nested = type.GetTypeMembers();
+
+            for (var i = 0; i < nested.Length; i++)
+            {
+               stack.Push(nested[i]);
+            }
+
+            if (type.IsGenericType
+               || ContainsErrorType(type)
+               || !IsAccessibleFromCurrentAssembly(type, compilation.Assembly))
+            {
+               continue;
+            }
+
+            var distAttr = FindAttribute(type, DistributedEventAttributeMetadata);
+
+            if (distAttr is not null && ImplementsInterface(type, EventInterfaceMetadata))
+            {
+               var topic = ExtractFirstStringArg(distAttr);
+
+               if (!string.IsNullOrWhiteSpace(topic))
+               {
+                  distributedEvents.Add(new DistributedEventSpec(
+                     type.ToDisplayString(GlobalTypeFormat),
+                     topic!));
+               }
+            }
+         }
+      }
+   }
+
+   private static bool ReferencesContractsAssembly(IAssemblySymbol assembly)
+   {
+      foreach (var module in assembly.Modules)
+      {
+         foreach (var referenced in module.ReferencedAssemblySymbols)
+         {
+            if (string.Equals(referenced.Identity.Name, ContractsAssemblySimpleName, StringComparison.Ordinal))
+            {
+               return true;
+            }
+         }
+      }
+
+      return false;
+   }
+
+   private static bool HasInternalsVisibleToAttribute(IAssemblySymbol assembly)
+   {
+      var attrs = assembly.GetAttributes();
+
+      for (var i = 0; i < attrs.Length; i++)
+      {
+         var cls = attrs[i].AttributeClass;
+
+         if (cls is not null && HasMetadataName(cls, InternalsVisibleToAttributeMetadata))
+         {
+            return true;
+         }
+      }
+
+      return false;
    }
 
    private static void ValidateAndDiscoverLocalExportedStages(
@@ -458,6 +576,7 @@ public sealed partial class PipelineGenerator
       CollectMergedItems(
          discovered,
          compilationInfo.ExternalStages,
+         compilationInfo.ReferencedDistributedEvents,
          out var allHandlers,
          out var allStreamHandlers,
          out var allEventHandlers,
@@ -505,7 +624,9 @@ public sealed partial class PipelineGenerator
             }
          }
 
-         if (h.ResponseCache.IsRequired && h.ResponseCache.HasUnsafeCacheKey)
+         if (h.ResponseCache.IsRequired
+            && h.ResponseCache.HasUnsafeCacheKey
+            && !IsStageExplicitlySkipped(in h, "global::Beskar.Pipelines.Stages.ResponseCacheStage"))
          {
             stageMismatch = true;
          }
@@ -608,6 +729,7 @@ public sealed partial class PipelineGenerator
       return new PipelineAssemblySpec(
          compilationInfo.AssemblyIdentifier,
          compilationInfo.HasAspNetCoreAdapter,
+         compilationInfo.UseGenericConvenienceAlias,
          new SequenceArray<HandlerSpec>(validHandlers.ToArray()),
          new SequenceArray<StreamHandlerSpec>(validStreamHandlers.ToArray()),
          new SequenceArray<EventGroupSpec>(eventGroups.ToArray()),
@@ -660,6 +782,7 @@ public sealed partial class PipelineGenerator
       CollectMergedItems(
          codeItems.MoveToImmutable(),
          compilationInfo.Code.ExternalStages,
+         compilationInfo.Code.ReferencedDistributedEvents,
          out var allHandlers,
          out var allStreamHandlers,
          out _,
@@ -690,7 +813,8 @@ public sealed partial class PipelineGenerator
             rawDiagnostics.Add(new DiagnosticSpec(
                DuplicateHandlerRule.Id,
                [h.RequestDisplayName, existing.HandlerTypeGlobalName, h.HandlerTypeGlobalName],
-               location));
+               location,
+               $"{DuplicateHandlerRule.Id}|{h.RequestTypeGlobalName}|{existing.HandlerTypeGlobalName}|{h.HandlerTypeGlobalName}"));
             continue;
          }
 
@@ -707,19 +831,25 @@ public sealed partial class PipelineGenerator
 
             if (!HandlerSatisfiesStageConstraints(in st, in h))
             {
+               var requestFailed = !SatisfiesTypeConstraints(h.RequestTraits, st.RequestConstraints);
+               var failingType = requestFailed ? h.RequestDisplayName : h.ResponseDisplayName;
                rawDiagnostics.Add(new DiagnosticSpec(
                   MissingResponseContractRule.Id,
-                  [h.RequestDisplayName, st.DisplayName, h.ResponseDisplayName],
-                  location));
+                  [h.RequestDisplayName, st.DisplayName, failingType],
+                  location,
+                  $"{MissingResponseContractRule.Id}|{h.RequestTypeGlobalName}|{st.OpenTypeGlobalName}|{h.ResponseTypeGlobalName}"));
             }
          }
 
-         if (h.ResponseCache.IsRequired && h.ResponseCache.HasUnsafeCacheKey)
+         if (h.ResponseCache.IsRequired
+            && h.ResponseCache.HasUnsafeCacheKey
+            && !IsStageExplicitlySkipped(in h, "global::Beskar.Pipelines.Stages.ResponseCacheStage"))
          {
             rawDiagnostics.Add(new DiagnosticSpec(
                UnsafeResponseCacheKeyRule.Id,
                [h.RequestDisplayName],
-               location));
+               location,
+               $"{UnsafeResponseCacheKeyRule.Id}|{h.RequestTypeGlobalName}"));
          }
       }
 
@@ -743,7 +873,8 @@ public sealed partial class PipelineGenerator
             rawDiagnostics.Add(new DiagnosticSpec(
                DuplicateHandlerRule.Id,
                [sh.QueryDisplayName, existing.HandlerTypeGlobalName, sh.HandlerTypeGlobalName],
-               location));
+               location,
+               $"{DuplicateHandlerRule.Id}|{sh.QueryTypeGlobalName}|{existing.HandlerTypeGlobalName}|{sh.HandlerTypeGlobalName}"));
             continue;
          }
 
@@ -768,7 +899,8 @@ public sealed partial class PipelineGenerator
                rawDiagnostics.Add(new DiagnosticSpec(
                   UnsupportedStreamControlRule.Id,
                   [sh.QueryDisplayName, FormatControlDisplayName(attrMeta, isAttribute: true)],
-                  location));
+                  location,
+                  $"{UnsupportedStreamControlRule.Id}|{sh.QueryTypeGlobalName}|{attrMeta}"));
             }
          }
 
@@ -790,7 +922,8 @@ public sealed partial class PipelineGenerator
                rawDiagnostics.Add(new DiagnosticSpec(
                   UnsupportedStreamControlRule.Id,
                   [sh.QueryDisplayName, FormatControlDisplayName(ifaceMeta, isAttribute: false)],
-                  location));
+                  location,
+                  $"{UnsupportedStreamControlRule.Id}|{sh.QueryTypeGlobalName}|{ifaceMeta}"));
             }
          }
       }
@@ -808,7 +941,7 @@ public sealed partial class PipelineGenerator
       for (var i = 0; i < rawDiagnostics.Count; i++)
       {
          var d = rawDiagnostics[i];
-         var key = d.DiagnosticId + "|" + string.Join("|", d.Arguments.Array);
+         var key = d.DeduplicationKey ?? (d.DiagnosticId + "|" + string.Join("|", d.Arguments.Array));
 
          if (seenDiags.Add(key))
          {
@@ -819,9 +952,25 @@ public sealed partial class PipelineGenerator
       return new SequenceArray<DiagnosticSpec>(deduped.ToArray());
    }
 
+   private static bool IsStageExplicitlySkipped(in HandlerSpec handler, string stageOpenGlobalName)
+   {
+      var skipped = handler.SkippedStageOpenGlobalNames.Array;
+
+      for (var i = 0; i < skipped.Length; i++)
+      {
+         if (string.Equals(skipped[i], stageOpenGlobalName, StringComparison.Ordinal))
+         {
+            return true;
+         }
+      }
+
+      return false;
+   }
+
    private static void CollectMergedItems(
       ImmutableArray<DiscoveredCodeSpec> discovered,
       SequenceArray<StageSpec> externalStages,
+      SequenceArray<DistributedEventSpec> referencedDistributedEvents,
       out List<HandlerSpec> allHandlers,
       out List<StreamHandlerSpec> allStreamHandlers,
       out List<EventHandlerSpec> allEventHandlers,
@@ -838,6 +987,11 @@ public sealed partial class PipelineGenerator
       var stageMap = new Dictionary<string, StageSpec>(StringComparer.Ordinal);
       customStages = [];
       hasLocalCustomStages = false;
+
+      for (var i = 0; i < referencedDistributedEvents.Length; i++)
+      {
+         allDistributedEvents.Add(referencedDistributedEvents[i]);
+      }
 
       for (var i = 0; i < externalStages.Length; i++)
       {
@@ -1013,6 +1167,11 @@ public sealed partial class PipelineGenerator
       }
 
       if ((constraints.Flags & TypeConstraintFlags.Constructor) != 0 && !traits.HasPublicParameterlessConstructor)
+      {
+         return false;
+      }
+
+      if ((constraints.Flags & TypeConstraintFlags.NotNull) != 0 && traits.IsNullableAnnotated)
       {
          return false;
       }
@@ -1234,12 +1393,12 @@ public sealed partial class PipelineGenerator
          else if (string.Equals(named.Key, "RequiresAttribute", StringComparison.Ordinal)
             && named.Value.Value is INamedTypeSymbol reqAttrSymbol)
          {
-            requiredAttrMetadata = GetMetadataName(reqAttrSymbol);
+            requiredAttrMetadata = GetMatchName(reqAttrSymbol);
          }
          else if (string.Equals(named.Key, "RequiresInterface", StringComparison.Ordinal)
             && named.Value.Value is INamedTypeSymbol reqIfaceSymbol)
          {
-            requiredIfaceMetadata = GetMetadataName(reqIfaceSymbol);
+            requiredIfaceMetadata = GetMatchName(reqIfaceSymbol);
          }
          else if (string.Equals(named.Key, "OnlyWhenFailureFactory", StringComparison.Ordinal)
             && named.Value.Value is bool flag)
@@ -1421,6 +1580,16 @@ public sealed partial class PipelineGenerator
       return true;
    }
 
+   private static string GetMatchName(INamedTypeSymbol symbol)
+   {
+      if (symbol.IsGenericType && !symbol.IsUnboundGenericType)
+      {
+         return symbol.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(GlobalTypeFormat);
+      }
+
+      return GetMetadataName(symbol);
+   }
+
    private static bool ContainsTypeParameter(ITypeSymbol type)
    {
       if (type is ITypeParameterSymbol)
@@ -1435,11 +1604,14 @@ public sealed partial class PipelineGenerator
 
       if (type is INamedTypeSymbol named)
       {
-         for (var i = 0; i < named.TypeArguments.Length; i++)
+         for (var current = named; current is not null; current = current.ContainingType)
          {
-            if (ContainsTypeParameter(named.TypeArguments[i]))
+            for (var i = 0; i < current.TypeArguments.Length; i++)
             {
-               return true;
+               if (ContainsTypeParameter(current.TypeArguments[i]))
+               {
+                  return true;
+               }
             }
          }
       }
@@ -1464,29 +1636,48 @@ public sealed partial class PipelineGenerator
 
          if (type is INamedTypeSymbol structNamed)
          {
+            IMethodSymbol? explicitZeroCtor = null;
+
             for (var i = 0; i < structNamed.InstanceConstructors.Length; i++)
             {
                var ctor = structNamed.InstanceConstructors[i];
 
-               if (ctor.Parameters.Length == 0
-                  && !ctor.IsImplicitlyDeclared
-                  && ctor.DeclaredAccessibility != Accessibility.Public)
+               if (ctor.Parameters.Length == 0 && !ctor.IsImplicitlyDeclared)
                {
-                  hasPublicParameterlessCtor = false;
+                  explicitZeroCtor = ctor;
+
+                  if (ctor.DeclaredAccessibility != Accessibility.Public)
+                  {
+                     hasPublicParameterlessCtor = false;
+                  }
+
                   break;
                }
+            }
+
+            if (hasPublicParameterlessCtor
+               && HasRequiredMembers(structNamed)
+               && (explicitZeroCtor is null || !HasSetsRequiredMembersAttribute(explicitZeroCtor)))
+            {
+               hasPublicParameterlessCtor = false;
             }
          }
       }
       else if (type is INamedTypeSymbol classNamed && !classNamed.IsAbstract && classNamed.TypeKind == TypeKind.Class)
       {
+         var hasRequired = HasRequiredMembers(classNamed);
+
          for (var i = 0; i < classNamed.InstanceConstructors.Length; i++)
          {
             var ctor = classNamed.InstanceConstructors[i];
 
             if (ctor.Parameters.Length == 0 && ctor.DeclaredAccessibility == Accessibility.Public)
             {
-               hasPublicParameterlessCtor = true;
+               if (!hasRequired || HasSetsRequiredMembersAttribute(ctor))
+               {
+                  hasPublicParameterlessCtor = true;
+               }
+
                break;
             }
          }
@@ -1710,6 +1901,11 @@ public sealed partial class PipelineGenerator
             var meta = GetMetadataName(a.AttributeClass);
             requestAttrs.Add(meta);
 
+            if (a.AttributeClass.IsGenericType)
+            {
+               requestAttrs.Add(GetMatchName(a.AttributeClass));
+            }
+
             if (string.Equals(meta, AuthorizeAttributeMetadata, StringComparison.Ordinal))
             {
                auth = ExtractAuthMetadata(a);
@@ -1769,7 +1965,13 @@ public sealed partial class PipelineGenerator
 
          for (var i = 0; i < allIfaces.Length; i++)
          {
-            requestIfaces.Add(GetMetadataName(allIfaces[i]));
+            var iface = allIfaces[i];
+            requestIfaces.Add(GetMetadataName(iface));
+
+            if (iface.IsGenericType)
+            {
+               requestIfaces.Add(GetMatchName(iface));
+            }
          }
 
          if (responseCache.IsRequired)
@@ -2186,6 +2388,12 @@ public sealed partial class PipelineGenerator
 
       if (string.IsNullOrWhiteSpace(rawMethod) || string.IsNullOrWhiteSpace(rawRoute))
       {
+         hasInvalidBinding = true;
+         diagnostics.Add(new DiagnosticSpec(
+            InvalidHttpEndpointBindingRule.Id,
+            [reqNamed.Name, "HTTP method and route template must be non-empty strings."],
+            location,
+            $"{InvalidHttpEndpointBindingRule.Id}|{reqNamed.ToDisplayString(GlobalTypeFormat)}|empty_route"));
          return default;
       }
 
@@ -2214,7 +2422,8 @@ public sealed partial class PipelineGenerator
                diagnostics.Add(new DiagnosticSpec(
                   InvalidHttpEndpointBindingRule.Id,
                   [reqNamed.Name, "BodyMode specifies an unknown HttpBodyMode value."],
-                  location));
+                  location,
+                  $"{InvalidHttpEndpointBindingRule.Id}|{reqNamed.ToDisplayString(GlobalTypeFormat)}|bad_bodymode"));
             }
          }
          else if (string.Equals(named.Key, "ResponseMode", StringComparison.Ordinal)
@@ -2226,7 +2435,8 @@ public sealed partial class PipelineGenerator
                diagnostics.Add(new DiagnosticSpec(
                   InvalidHttpEndpointBindingRule.Id,
                   [reqNamed.Name, "ResponseMode specifies an unknown HttpResponseMode value."],
-                  location));
+                  location,
+                  $"{InvalidHttpEndpointBindingRule.Id}|{reqNamed.ToDisplayString(GlobalTypeFormat)}|bad_respmode"));
             }
          }
          else if (string.Equals(named.Key, "SseEventName", StringComparison.Ordinal)
@@ -2234,6 +2444,29 @@ public sealed partial class PipelineGenerator
             && !string.IsNullOrWhiteSpace(ev))
          {
             sseEventName = ev;
+         }
+      }
+
+      if (isStreamQuery)
+      {
+         if (responseMode != 0)
+         {
+            hasInvalidBinding = true;
+            diagnostics.Add(new DiagnosticSpec(
+               InvalidHttpEndpointBindingRule.Id,
+               [reqNamed.Name, "IStreamQuery<T> HTTP endpoints always stream Server-Sent Events and do not support HttpResponseMode.Pipe."],
+               location,
+               $"{InvalidHttpEndpointBindingRule.Id}|{reqNamed.ToDisplayString(GlobalTypeFormat)}|stream_respmode"));
+         }
+
+         if (successStatusCode != 0 && successStatusCode != 200)
+         {
+            hasInvalidBinding = true;
+            diagnostics.Add(new DiagnosticSpec(
+               InvalidHttpEndpointBindingRule.Id,
+               [reqNamed.Name, "IStreamQuery<T> SSE endpoints only support HTTP 200 success status."],
+               location,
+               $"{InvalidHttpEndpointBindingRule.Id}|{reqNamed.ToDisplayString(GlobalTypeFormat)}|stream_status"));
          }
       }
 
@@ -2267,6 +2500,7 @@ public sealed partial class PipelineGenerator
          compilation,
          location,
          diagnostics,
+         out var effectiveBodyMode,
          ref hasInvalidBinding);
 
       return new HttpEndpointSpec(
@@ -2274,7 +2508,7 @@ public sealed partial class PipelineGenerator
          method,
          route,
          successStatusCode,
-         bodyMode,
+         effectiveBodyMode,
          responseMode,
          sseEventName,
          responseIsPipelineResult,
@@ -2338,10 +2572,14 @@ public sealed partial class PipelineGenerator
       Compilation compilation,
       LocationSpec? location,
       List<DiagnosticSpec> diagnostics,
+      out byte effectiveBodyMode,
       ref bool hasInvalidBinding)
    {
+      var currentAssembly = compilation.Assembly;
+      var reqGlobal = reqNamed.ToDisplayString(GlobalTypeFormat);
       var properties = new List<IPropertySymbol>();
       var propByName = new Dictionary<string, IPropertySymbol>(StringComparer.OrdinalIgnoreCase);
+      var requiredFields = new List<IFieldSymbol>();
 
       for (var current = reqNamed;
          current is not null && current.SpecialType != SpecialType.System_Object && current.SpecialType != SpecialType.System_ValueType;
@@ -2354,23 +2592,31 @@ public sealed partial class PipelineGenerator
             if (members[i] is IPropertySymbol prop
                && !prop.IsStatic
                && !prop.IsIndexer
-               && prop.DeclaredAccessibility == Accessibility.Public
+               && IsMemberAccessible(prop, currentAssembly)
                && !propByName.ContainsKey(prop.Name))
             {
                properties.Add(prop);
                propByName[prop.Name] = prop;
             }
+            else if (members[i] is IFieldSymbol field
+               && !field.IsStatic
+               && field.IsRequired)
+            {
+               requiredFields.Add(field);
+            }
          }
       }
 
-      var ctor = FindPrimaryConstructor(reqNamed, compilation.Assembly);
+      var hasRequiredMembers = HasRequiredMembers(reqNamed);
+      var ctor = FindPrimaryConstructor(reqNamed, currentAssembly, hasRequiredMembers);
+      var ctorSetsRequired = ctor is not null && HasSetsRequiredMembersAttribute(ctor);
       var result = new List<HttpParamSpec>();
       var coveredProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
       var isBodyVerb = string.Equals(method, "POST", StringComparison.Ordinal)
          || string.Equals(method, "PUT", StringComparison.Ordinal)
          || string.Equals(method, "PATCH", StringComparison.Ordinal);
 
-      var hasExplicitFormParam = HasAnyExplicitFormParam(ctor, properties);
+      var hasExplicitFormParam = HasAnyExplicitFormParam(ctor, properties, currentAssembly);
 
       if (hasExplicitFormParam && explicitBodyMode is 1 or 2 or 3)
       {
@@ -2378,10 +2624,11 @@ public sealed partial class PipelineGenerator
          diagnostics.Add(new DiagnosticSpec(
             InvalidHttpEndpointBindingRule.Id,
             [reqNamed.Name, "[FromFormParam] cannot be combined with explicit HttpBodyMode.None, HttpBodyMode.Json, or HttpBodyMode.Pipe."],
-            location));
+            location,
+            $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|form_conflict"));
       }
 
-      var effectiveBodyMode = explicitBodyMode == 0 && hasExplicitFormParam
+      effectiveBodyMode = explicitBodyMode == 0 && hasExplicitFormParam
          ? (byte)4
          : explicitBodyMode;
 
@@ -2394,7 +2641,7 @@ public sealed partial class PipelineGenerator
             var param = ctorParams[i];
             propByName.TryGetValue(param.Name, out var matchingProp);
 
-            if (matchingProp is not null)
+            if (matchingProp is not null && (!matchingProp.IsRequired || ctorSetsRequired))
             {
                coveredProperties.Add(matchingProp.Name);
             }
@@ -2415,7 +2662,8 @@ public sealed partial class PipelineGenerator
                   diagnostics.Add(new DiagnosticSpec(
                      InvalidHttpEndpointBindingRule.Id,
                      [reqNamed.Name, $"Parameter '{param.Name}' of type '{typeGlobalName}' cannot be bound from {source}. Supported types are built-in scalars, enums, and ISpanParsable<T> types."],
-                     location));
+                     location,
+                     $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|param|{param.Name}"));
                }
 
                if (!string.IsNullOrWhiteSpace(explicitWire))
@@ -2438,7 +2686,8 @@ public sealed partial class PipelineGenerator
                   diagnostics.Add(new DiagnosticSpec(
                      InvalidHttpEndpointBindingRule.Id,
                      [reqNamed.Name, $"Route parameter '{param.Name}' of type '{typeGlobalName}' is not a supported scalar or ISpanParsable<T> type."],
-                     location));
+                     location,
+                     $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|route|{param.Name}"));
                }
             }
             else if (effectiveBodyMode == 4)
@@ -2459,10 +2708,9 @@ public sealed partial class PipelineGenerator
                ? FormatDefaultLiteral(param.ExplicitDefaultValue, scalarKind, typeGlobalName, isNullable)
                : (isNullable ? "null" : "default!");
 
-            var canAssignAfterCtor = matchingProp is not null
-               && matchingProp.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false };
-            var canAssignInWith = matchingProp is not null
-               && matchingProp.SetMethod is { DeclaredAccessibility: Accessibility.Public };
+            var setterAccessible = matchingProp is not null && IsAccessiblePropertySetter(matchingProp.SetMethod, currentAssembly);
+            var canAssignAfterCtor = setterAccessible && !matchingProp!.SetMethod!.IsInitOnly;
+            var canAssignInWith = setterAccessible;
 
             result.Add(new HttpParamSpec(
                param.Name,
@@ -2484,15 +2732,39 @@ public sealed partial class PipelineGenerator
       {
          var prop = properties[i];
 
-         if (coveredProperties.Contains(prop.Name)
-            || prop.SetMethod is null
-            || prop.SetMethod.DeclaredAccessibility != Accessibility.Public)
+         if (coveredProperties.Contains(prop.Name))
          {
             continue;
          }
 
-         ClassifyScalarType(prop.Type, out var scalarKind, out var typeGlobalName, out var isNullable);
+         var setterAccessible = IsAccessiblePropertySetter(prop.SetMethod, currentAssembly);
          var hasExplicit = TryExtractExplicitParamSource(prop, null, out var source, out var explicitWire);
+
+         if (!setterAccessible)
+         {
+            if (hasExplicit)
+            {
+               hasInvalidBinding = true;
+               diagnostics.Add(new DiagnosticSpec(
+                  InvalidHttpEndpointBindingRule.Id,
+                  [reqNamed.Name, $"Property '{prop.Name}' declares an explicit {source} binding attribute but does not have an accessible setter."],
+                  location,
+                  $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|inaccessible_setter|{prop.Name}"));
+            }
+            else if (prop.IsRequired && !ctorSetsRequired)
+            {
+               hasInvalidBinding = true;
+               diagnostics.Add(new DiagnosticSpec(
+                  InvalidHttpEndpointBindingRule.Id,
+                  [reqNamed.Name, $"Required property '{prop.Name}' does not have an accessible setter for HTTP endpoint binding."],
+                  location,
+                  $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|req_inaccessible_setter|{prop.Name}"));
+            }
+
+            continue;
+         }
+
+         ClassifyScalarType(prop.Type, out var scalarKind, out var typeGlobalName, out var isNullable);
          var wireName = prop.Name;
 
          if (hasExplicit)
@@ -2503,7 +2775,8 @@ public sealed partial class PipelineGenerator
                diagnostics.Add(new DiagnosticSpec(
                   InvalidHttpEndpointBindingRule.Id,
                   [reqNamed.Name, $"Property '{prop.Name}' of type '{typeGlobalName}' cannot be bound from {source}. Supported types are built-in scalars, enums, and ISpanParsable<T> types."],
-                  location));
+                  location,
+                  $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|prop|{prop.Name}"));
             }
 
             if (!string.IsNullOrWhiteSpace(explicitWire))
@@ -2526,7 +2799,8 @@ public sealed partial class PipelineGenerator
                diagnostics.Add(new DiagnosticSpec(
                   InvalidHttpEndpointBindingRule.Id,
                   [reqNamed.Name, $"Route property '{prop.Name}' of type '{typeGlobalName}' is not a supported scalar or ISpanParsable<T> type."],
-                  location));
+                  location,
+                  $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|route_prop|{prop.Name}"));
             }
          }
          else if (effectiveBodyMode == 4 && scalarKind != HttpScalarKind.Unsupported)
@@ -2544,13 +2818,14 @@ public sealed partial class PipelineGenerator
          }
          else
          {
-            if (prop.IsRequired)
+            if (prop.IsRequired && !ctorSetsRequired)
             {
                hasInvalidBinding = true;
                diagnostics.Add(new DiagnosticSpec(
                   InvalidHttpEndpointBindingRule.Id,
                   [reqNamed.Name, $"Required property '{prop.Name}' of type '{typeGlobalName}' cannot be bound on this non-JSON endpoint."],
-                  location));
+                  location,
+                  $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|req_prop|{prop.Name}"));
             }
 
             continue;
@@ -2564,7 +2839,7 @@ public sealed partial class PipelineGenerator
             isNullable,
             out var defaultLiteral);
 
-         var canAssignAfterCtor = !prop.SetMethod.IsInitOnly;
+         var canAssignAfterCtor = !prop.SetMethod!.IsInitOnly;
 
          result.Add(new HttpParamSpec(
             prop.Name,
@@ -2602,18 +2877,54 @@ public sealed partial class PipelineGenerator
                hasInvalidBinding = true;
                diagnostics.Add(new DiagnosticSpec(
                   InvalidHttpEndpointBindingRule.Id,
-                  [reqNamed.Name, $"Hybrid JSON + {p.Source} binding for '{p.PropertyName}' requires a record/struct with a public set/init property or a class with a public mutable set accessor."],
-                  location));
+                  [reqNamed.Name, $"Hybrid JSON + {p.Source} binding for '{p.PropertyName}' requires a record/struct with an accessible set/init property or a class with an accessible mutable set accessor."],
+                  location,
+                  $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|hybrid|{p.PropertyName}"));
             }
          }
       }
-      else if (ctor is null)
+      else
       {
-         hasInvalidBinding = true;
-         diagnostics.Add(new DiagnosticSpec(
-            InvalidHttpEndpointBindingRule.Id,
-            [reqNamed.Name, "Request type has no accessible constructor for HTTP endpoint binding."],
-            location));
+         if (ctor is null)
+         {
+            hasInvalidBinding = true;
+            diagnostics.Add(new DiagnosticSpec(
+               InvalidHttpEndpointBindingRule.Id,
+               [reqNamed.Name, "Request type has no accessible constructor for HTTP endpoint binding."],
+               location,
+               $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|no_ctor"));
+         }
+
+         if (!ctorSetsRequired && requiredFields.Count > 0)
+         {
+            for (var i = 0; i < requiredFields.Count; i++)
+            {
+               hasInvalidBinding = true;
+               diagnostics.Add(new DiagnosticSpec(
+                  InvalidHttpEndpointBindingRule.Id,
+                  [reqNamed.Name, $"Required field '{requiredFields[i].Name}' cannot be initialized by HTTP endpoint binding; declare a property or [SetsRequiredMembers] constructor instead."],
+                  location,
+                  $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|req_field|{requiredFields[i].Name}"));
+            }
+         }
+
+         for (var i = 0; i < result.Count; i++)
+         {
+            var p = result[i];
+
+            if (p.IsConstructorParameter
+               && p.Source == HttpParamSource.Body
+               && !p.IsNullable
+               && !p.HasDefaultValue)
+            {
+               hasInvalidBinding = true;
+               diagnostics.Add(new DiagnosticSpec(
+                  InvalidHttpEndpointBindingRule.Id,
+                  [reqNamed.Name, $"Constructor parameter '{p.ParameterName}' of type '{p.TypeGlobalName}' cannot be bound on this non-JSON endpoint."],
+                  location,
+                  $"{InvalidHttpEndpointBindingRule.Id}|{reqGlobal}|unbound_ctor_param|{p.ParameterName}"));
+            }
+         }
       }
 
       return new SequenceArray<HttpParamSpec>(result.ToArray());
@@ -2684,7 +2995,7 @@ public sealed partial class PipelineGenerator
          return false;
       }
 
-      if (initExpr is DefaultExpressionSyntax or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression })
+      if (initExpr is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression })
       {
          defaultLiteral = isNullable ? "null" : "default!";
          return true;
@@ -2700,6 +3011,17 @@ public sealed partial class PipelineGenerator
          if (constant.HasValue)
          {
             defaultLiteral = FormatDefaultLiteral(constant.Value, scalarKind, typeGlobalName, isNullable);
+            return true;
+         }
+
+         if (initExpr is DefaultExpressionSyntax defaultExpr)
+         {
+            var defaultType = model.GetTypeInfo(defaultExpr).Type;
+            var isNullableDefault = defaultType is null
+               || defaultType.NullableAnnotation == NullableAnnotation.Annotated
+               || (defaultType is INamedTypeSymbol dn && dn.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T);
+
+            defaultLiteral = isNullableDefault ? "null" : $"default({typeGlobalName})";
             return true;
          }
 
@@ -2742,7 +3064,10 @@ public sealed partial class PipelineGenerator
       return false;
    }
 
-   private static bool HasAnyExplicitFormParam(IMethodSymbol? ctor, List<IPropertySymbol> properties)
+   private static bool HasAnyExplicitFormParam(
+      IMethodSymbol? ctor,
+      List<IPropertySymbol> properties,
+      IAssemblySymbol currentAssembly)
    {
       if (ctor is not null)
       {
@@ -2757,7 +3082,8 @@ public sealed partial class PipelineGenerator
 
       for (var i = 0; i < properties.Count; i++)
       {
-         if (FindAttribute(properties[i], FromFormParamAttributeMetadata) is not null)
+         if (IsAccessiblePropertySetter(properties[i].SetMethod, currentAssembly)
+            && FindAttribute(properties[i], FromFormParamAttributeMetadata) is not null)
          {
             return true;
          }
@@ -2766,22 +3092,55 @@ public sealed partial class PipelineGenerator
       return false;
    }
 
-   private static IMethodSymbol? FindPrimaryConstructor(INamedTypeSymbol reqNamed, IAssemblySymbol currentAssembly)
+   private static bool HasRequiredMembers(INamedTypeSymbol type)
+   {
+      for (var current = type;
+         current is not null && current.SpecialType != SpecialType.System_Object && current.SpecialType != SpecialType.System_ValueType;
+         current = current.BaseType)
+      {
+         var members = current.GetMembers();
+
+         for (var i = 0; i < members.Length; i++)
+         {
+            if ((members[i] is IPropertySymbol { IsStatic: false, IsRequired: true })
+               || (members[i] is IFieldSymbol { IsStatic: false, IsRequired: true }))
+            {
+               return true;
+            }
+         }
+      }
+
+      return false;
+   }
+
+   private static bool HasSetsRequiredMembersAttribute(IMethodSymbol ctor)
+      => FindAttribute(ctor, SetsRequiredMembersAttributeMetadata) is not null;
+
+   private static bool IsMemberAccessible(ISymbol member, IAssemblySymbol currentAssembly)
+      => member.DeclaredAccessibility == Accessibility.Public
+         || (member.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedOrInternal
+            && (SymbolEqualityComparer.Default.Equals(member.ContainingAssembly, currentAssembly)
+               || member.ContainingAssembly.GivesAccessTo(currentAssembly)));
+
+   private static bool IsAccessiblePropertySetter(IMethodSymbol? setMethod, IAssemblySymbol currentAssembly)
+      => setMethod is not null && IsMemberAccessible(setMethod, currentAssembly);
+
+   private static IMethodSymbol? FindPrimaryConstructor(
+      INamedTypeSymbol reqNamed,
+      IAssemblySymbol currentAssembly,
+      bool hasRequiredMembers)
    {
       IMethodSymbol? best = null;
+      var bestSetsRequired = false;
       var bestIsPublic = false;
+      var bestSignature = string.Empty;
       var ctors = reqNamed.InstanceConstructors;
 
       for (var i = 0; i < ctors.Length; i++)
       {
          var ctor = ctors[i];
-         var isPublic = ctor.DeclaredAccessibility == Accessibility.Public;
-         var isAccessible = isPublic
-            || (ctor.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedOrInternal
-               && (SymbolEqualityComparer.Default.Equals(ctor.ContainingAssembly, currentAssembly)
-                  || ctor.ContainingAssembly.GivesAccessTo(currentAssembly)));
 
-         if (!isAccessible)
+         if (!IsMemberAccessible(ctor, currentAssembly))
          {
             continue;
          }
@@ -2792,16 +3151,84 @@ public sealed partial class PipelineGenerator
             continue;
          }
 
-         if (best is null
-            || ctor.Parameters.Length > best.Parameters.Length
-            || (ctor.Parameters.Length == best.Parameters.Length && isPublic && !bestIsPublic))
+         var isPublic = ctor.DeclaredAccessibility == Accessibility.Public;
+         var setsRequired = hasRequiredMembers && HasSetsRequiredMembersAttribute(ctor);
+         var signature = BuildCtorSignatureKey(ctor);
+
+         if (best is null)
          {
             best = ctor;
+            bestSetsRequired = setsRequired;
             bestIsPublic = isPublic;
+            bestSignature = signature;
+            continue;
+         }
+
+         if (hasRequiredMembers)
+         {
+            if (setsRequired != bestSetsRequired)
+            {
+               if (setsRequired)
+               {
+                  best = ctor;
+                  bestSetsRequired = true;
+                  bestIsPublic = isPublic;
+                  bestSignature = signature;
+               }
+
+               continue;
+            }
+
+            if (!setsRequired)
+            {
+               if (ctor.Parameters.Length == 0 && best.Parameters.Length > 0)
+               {
+                  best = ctor;
+                  bestIsPublic = isPublic;
+                  bestSignature = signature;
+                  continue;
+               }
+
+               if (best.Parameters.Length == 0 && ctor.Parameters.Length > 0)
+               {
+                  continue;
+               }
+            }
+         }
+
+         var better = ctor.Parameters.Length > best.Parameters.Length
+            || (ctor.Parameters.Length == best.Parameters.Length && isPublic && !bestIsPublic)
+            || (ctor.Parameters.Length == best.Parameters.Length
+               && isPublic == bestIsPublic
+               && string.CompareOrdinal(signature, bestSignature) < 0);
+
+         if (better)
+         {
+            best = ctor;
+            bestSetsRequired = setsRequired;
+            bestIsPublic = isPublic;
+            bestSignature = signature;
          }
       }
 
       return best;
+   }
+
+   private static string BuildCtorSignatureKey(IMethodSymbol ctor)
+   {
+      if (ctor.Parameters.Length == 0)
+      {
+         return string.Empty;
+      }
+
+      var parts = new string[ctor.Parameters.Length];
+
+      for (var i = 0; i < ctor.Parameters.Length; i++)
+      {
+         parts[i] = ctor.Parameters[i].Type.ToDisplayString(GlobalTypeFormat);
+      }
+
+      return string.Join(",", parts);
    }
 
    private static bool TryExtractExplicitParamSource(
@@ -2962,6 +3389,11 @@ public sealed partial class PipelineGenerator
 
    private static bool ImplementsSelfSpanParsable(INamedTypeSymbol symbol)
    {
+      if (symbol.TypeKind == TypeKind.Interface || symbol.IsAbstract)
+      {
+         return false;
+      }
+
       var interfaces = symbol.AllInterfaces;
 
       for (var i = 0; i < interfaces.Length; i++)
@@ -3296,11 +3728,14 @@ public sealed partial class PipelineGenerator
 
       if (type is INamedTypeSymbol named)
       {
-         for (var i = 0; i < named.TypeArguments.Length; i++)
+         for (var current = named; current is not null; current = current.ContainingType)
          {
-            if (ContainsErrorType(named.TypeArguments[i]))
+            for (var i = 0; i < current.TypeArguments.Length; i++)
             {
-               return true;
+               if (ContainsErrorType(current.TypeArguments[i]))
+               {
+                  return true;
+               }
             }
          }
       }
@@ -3352,15 +3787,15 @@ public sealed partial class PipelineGenerator
             default:
                return false;
          }
-      }
 
-      var args = named.TypeArguments;
+         var currentArgs = current.TypeArguments;
 
-      for (var i = 0; i < args.Length; i++)
-      {
-         if (!IsAccessibleFromCurrentAssembly(args[i], currentAssembly))
+         for (var i = 0; i < currentArgs.Length; i++)
          {
-            return false;
+            if (!IsAccessibleFromCurrentAssembly(currentArgs[i], currentAssembly))
+            {
+               return false;
+            }
          }
       }
 
@@ -3395,15 +3830,15 @@ public sealed partial class PipelineGenerator
          {
             return false;
          }
-      }
 
-      var args = named.TypeArguments;
+         var currentArgs = current.TypeArguments;
 
-      for (var i = 0; i < args.Length; i++)
-      {
-         if (!IsPubliclyAccessible(args[i]))
+         for (var i = 0; i < currentArgs.Length; i++)
          {
-            return false;
+            if (!IsPubliclyAccessible(currentArgs[i]))
+            {
+               return false;
+            }
          }
       }
 

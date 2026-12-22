@@ -9,12 +9,10 @@
       <Description>Roslyn incremental source generator emitting zero-allocation struct-continuation pipelines, DI wiring, and declarative HTTP endpoints for Beskar.Pipelines.</Description>
       <IsPackable>false</IsPackable>
       <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
-      <IncludeBuildOutput>false</IncludeBuildOutput>
       <IncludeSymbols>false</IncludeSymbols>
-      <IncludeSource>false</IncludeSource>
-      <NoWarn>$(NoWarn);RS2008;NU5128</NoWarn>
-      <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+      <NoWarn>$(NoWarn);RS2008</NoWarn>
       <PolySharpUsePublicAccessibilityForGeneratedTypes>true</PolySharpUsePublicAccessibilityForGeneratedTypes>
+      <PolySharpExcludeGeneratedTypes>System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute</PolySharpExcludeGeneratedTypes>
       <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
    </PropertyGroup>
 
@@ -27,7 +25,6 @@
 
    <ItemGroup>
       <InternalsVisibleTo Include="Beskar.Pipelines.Generator.Tests" />
-      <None Include="$(OutputPath)\$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
    </ItemGroup>
 
 </Project>

@@ -32,8 +32,8 @@ public sealed partial class PipelineGenerator
 
    private static readonly DiagnosticDescriptor MissingResponseContractRule = new(
       id: "BP0004",
-      title: "Response type does not satisfy required stage contract",
-      messageFormat: "Request '{0}' requires stage '{1}', but response type '{2}' does not satisfy its response contract constraint (for example, PipelineResult<T>)",
+      title: "Request or response type does not satisfy required stage constraint",
+      messageFormat: "Request '{0}' requires stage '{1}', but '{2}' does not satisfy its stage constraint (for example, PipelineResult<T>)",
       category: DiagnosticCategory,
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true);

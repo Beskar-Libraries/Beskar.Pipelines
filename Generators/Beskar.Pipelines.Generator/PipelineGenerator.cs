@@ -13,7 +13,7 @@ public sealed partial class PipelineGenerator : IIncrementalGenerator
    public const string GeneratorName = "Beskar.Pipelines.Generator";
 
    /// <summary>Version emitted in generated code headers.</summary>
-   public const string GeneratorVersion = "11.0.0";
+   public const string GeneratorVersion = "11.0.4";
 
    /// <inheritdoc />
    public void Initialize(IncrementalGeneratorInitializationContext context)

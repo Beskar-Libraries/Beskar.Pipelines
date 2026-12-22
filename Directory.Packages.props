@@ -11,7 +11,6 @@
       <PackageVersion Include="Beskar.FeatureFlags.Contracts" Version="11.0.0" />
       <PackageVersion Include="Beskar.Memory" Version="11.0.0" />
       <PackageVersion Include="Beskar.Memory.Code.EnumGenerator" Version="10.0.1" />
-      <PackageVersion Include="Beskar.Memory.Code.TypeIdGenerator" Version="10.0.1" />
       <PackageVersion Include="Beskar.Mqtt.Client" Version="11.2.2" />
       <PackageVersion Include="Beskar.Mqtt.Server" Version="11.2.2" />
       <PackageVersion Include="Beskar.Networking.Transports.Memory" Version="11.2.2" />

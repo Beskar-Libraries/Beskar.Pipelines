@@ -46,6 +46,9 @@ public sealed partial class PipelineGenerator
    private const string PipelineModuleAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.PipelineModuleAttribute";
    private const string ExportPipelineStageAttributeMetadata = "Beskar.Pipelines.Contracts.Attributes.ExportPipelineStageAttribute";
    private const string SpanParsableInterfaceMetadata = "System.ISpanParsable`1";
+   private const string SetsRequiredMembersAttributeMetadata = "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute";
+   private const string InternalsVisibleToAttributeMetadata = "System.Runtime.CompilerServices.InternalsVisibleToAttribute";
+   private const string ContractsAssemblySimpleName = "Beskar.Pipelines.Contracts";
 
    private static readonly string[] UnsupportedStreamAttributeMetadataNames =
    [
