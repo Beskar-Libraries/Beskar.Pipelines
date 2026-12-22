@@ -9,8 +9,8 @@ public sealed class AuthorizationRequirement(string[] roles, string[] scopes)
    public static AuthorizationRequirement AuthenticatedOnly { get; } = new([], []);
 
    /// <summary>Allowed roles (caller must match at least one when non-empty).</summary>
-   public ReadOnlyMemory<string> Roles { get; } = roles ?? [];
+   public ReadOnlyMemory<string> Roles { get; } = roles is { Length: > 0 } ? (string[])[.. roles] : ReadOnlyMemory<string>.Empty;
 
    /// <summary>Required scopes (caller must hold all when non-empty).</summary>
-   public ReadOnlyMemory<string> Scopes { get; } = scopes ?? [];
+   public ReadOnlyMemory<string> Scopes { get; } = scopes is { Length: > 0 } ? (string[])[.. scopes] : ReadOnlyMemory<string>.Empty;
 }

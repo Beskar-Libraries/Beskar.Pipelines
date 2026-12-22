@@ -11,6 +11,8 @@ public sealed class PipelineContext
 {
    private const int MaxRetainedItemsCount = 16;
 
+   private readonly Lock _itemsLock = new();
+
    private ITransportContext? _transport;
    private Dictionary<string, object?>? _items;
 
@@ -74,17 +76,29 @@ public sealed class PipelineContext
    {
       ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-      _items ??= new Dictionary<string, object?>(4, StringComparer.Ordinal);
-      _items[key] = value;
+      lock (_itemsLock)
+      {
+         _items ??= new Dictionary<string, object?>(4, StringComparer.Ordinal);
+         _items[key] = value;
+      }
    }
 
    /// <summary>Retrieves a custom per-request item stored via <see cref="SetItem{T}"/>.</summary>
    public bool TryGetItem<T>(string key, [MaybeNullWhen(false)] out T value)
    {
-      if (_items is not null && _items.TryGetValue(key, out var raw) && raw is T typed)
+      if (Volatile.Read(ref _items) is null)
       {
-         value = typed;
-         return true;
+         value = default;
+         return false;
+      }
+
+      lock (_itemsLock)
+      {
+         if (_items is not null && _items.TryGetValue(key, out var raw) && raw is T typed)
+         {
+            value = typed;
+            return true;
+         }
       }
 
       value = default;
@@ -93,7 +107,17 @@ public sealed class PipelineContext
 
    /// <summary>Removes a custom per-request item stored via <see cref="SetItem{T}"/>.</summary>
    public bool RemoveItem(string key)
-      => _items is not null && _items.Remove(key);
+   {
+      if (Volatile.Read(ref _items) is null)
+      {
+         return false;
+      }
+
+      lock (_itemsLock)
+      {
+         return _items is not null && _items.Remove(key);
+      }
+   }
 
    /// <summary>Initializes this pooled context for a new execution.</summary>
    public void Initialize(ITransportContext transport, long startedTimestamp)
@@ -143,15 +167,21 @@ public sealed class PipelineContext
       RequestServices = null;
       SuppressRetry = false;
 
-      if (_items is not null)
+      if (Volatile.Read(ref _items) is not null)
       {
-         if (_items.Count > MaxRetainedItemsCount)
+         lock (_itemsLock)
          {
-            _items = null;
-         }
-         else
-         {
-            _items.Clear();
+            if (_items is not null)
+            {
+               if (_items.Count > MaxRetainedItemsCount)
+               {
+                  _items = null;
+               }
+               else
+               {
+                  _items.Clear();
+               }
+            }
          }
       }
    }

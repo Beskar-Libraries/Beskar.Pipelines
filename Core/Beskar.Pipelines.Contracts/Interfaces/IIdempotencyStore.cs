@@ -25,6 +25,12 @@ public interface IIdempotencyStore
       out long leaseToken,
       [MaybeNull] out TResponse cachedResponse)
    {
+      if (requestFingerprint is not null)
+      {
+         throw new NotSupportedException(
+            $"IIdempotencyStore implementation '{GetType().Name}' must override TryAcquire(..., requestFingerprint, out leaseToken, out cachedResponse) to enforce payload fingerprinting.");
+      }
+
       leaseToken = 0;
       return TryAcquire(key, ttl, out cachedResponse);
    }
