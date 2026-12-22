@@ -8,6 +8,7 @@ using Beskar.Pipelines.Contracts.Attributes;
 using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
+using Beskar.Pipelines.Dispatch;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Beskar.Pipelines.Audit.Stages;
@@ -57,21 +58,58 @@ public sealed class AuditAuthorizationStage<TRequest, TResponse> : IPipelineStag
       }
 
       var startTimestamp = _timeProvider.GetTimestamp();
-      var pending = next.InvokeAsync(request, context, ct);
+      var initialPrincipal = context.Principal;
+      var hadPriorAuthFailure = context.TryGetItem<bool>(AuditStageRecorder.AuthFailureRecordedKey, out var priorAuthFailure);
+      var hadPriorReplay = context.TryGetItem<bool>(PipelineContextHelper.IdempotencyReplayedItemKey, out var priorReplay);
+
+      if (hadPriorAuthFailure && priorAuthFailure)
+      {
+         context.SetItem(AuditStageRecorder.AuthFailureRecordedKey, false);
+      }
+
+      if (hadPriorReplay && priorReplay)
+      {
+         context.SetItem(PipelineContextHelper.IdempotencyReplayedItemKey, false);
+      }
+
+      ValueTask<TResponse> pending;
+
+      try
+      {
+         pending = next.InvokeAsync(request, context, ct);
+      }
+      catch
+      {
+         RestoreFlags(context, hadPriorAuthFailure, priorAuthFailure, hadPriorReplay, priorReplay);
+         throw;
+      }
 
       if (pending.IsCompletedSuccessfully)
       {
          var response = pending.Result;
+         var shouldRecord = IsUnrecordedAuthDenial(response, context, out var error);
+         var effectivePrincipal = context.IsAuthenticated ? context.Principal : initialPrincipal;
+         RestoreFlags(context, hadPriorAuthFailure, priorAuthFailure, hadPriorReplay, priorReplay);
 
-         if (!IsUnrecordedAuthDenial(response, context, out var error))
+         if (!shouldRecord)
          {
             return new ValueTask<TResponse>(response);
          }
 
-         return RecordDenialAndReturnAsync(request, context, response, error, startTimestamp, ct);
+         return RecordDenialAndReturnAsync(request, context, response, error, startTimestamp, effectivePrincipal, ct);
       }
 
-      return AwaitAndRecordIfDeniedAsync(request, context, pending, startTimestamp, ct);
+      return AwaitAndRecordIfDeniedAsync(
+         request,
+         context,
+         pending,
+         startTimestamp,
+         initialPrincipal,
+         hadPriorAuthFailure,
+         priorAuthFailure,
+         hadPriorReplay,
+         priorReplay,
+         ct);
    }
 
    private async ValueTask<TResponse> AwaitAndRecordIfDeniedAsync(
@@ -79,11 +117,30 @@ public sealed class AuditAuthorizationStage<TRequest, TResponse> : IPipelineStag
       PipelineContext context,
       ValueTask<TResponse> pending,
       long startTimestamp,
+      PipelinePrincipal initialPrincipal,
+      bool hadPriorAuthFailure,
+      bool priorAuthFailure,
+      bool hadPriorReplay,
+      bool priorReplay,
       CancellationToken ct)
    {
-      var response = await pending.ConfigureAwait(false);
+      TResponse response;
+      bool shouldRecord;
+      PipelineError error;
+      PipelinePrincipal effectivePrincipal;
 
-      if (IsUnrecordedAuthDenial(response, context, out var error))
+      try
+      {
+         response = await pending.ConfigureAwait(false);
+         shouldRecord = IsUnrecordedAuthDenial(response, context, out error);
+         effectivePrincipal = context.IsAuthenticated ? context.Principal : initialPrincipal;
+      }
+      finally
+      {
+         RestoreFlags(context, hadPriorAuthFailure, priorAuthFailure, hadPriorReplay, priorReplay);
+      }
+
+      if (shouldRecord)
       {
          var durationMs = _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds;
 
@@ -101,7 +158,9 @@ public sealed class AuditAuthorizationStage<TRequest, TResponse> : IPipelineStag
             durationMs,
             error,
             exception: null,
-            ct).ConfigureAwait(false);
+            ct,
+            effectivePrincipal: effectivePrincipal,
+            allowAmbientRecorder: true).ConfigureAwait(false);
       }
 
       return response;
@@ -113,6 +172,7 @@ public sealed class AuditAuthorizationStage<TRequest, TResponse> : IPipelineStag
       TResponse response,
       PipelineError error,
       long startTimestamp,
+      PipelinePrincipal effectivePrincipal,
       CancellationToken ct)
    {
       var durationMs = _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds;
@@ -131,9 +191,37 @@ public sealed class AuditAuthorizationStage<TRequest, TResponse> : IPipelineStag
          durationMs,
          error,
          exception: null,
-         ct).ConfigureAwait(false);
+         ct,
+         effectivePrincipal: effectivePrincipal,
+         allowAmbientRecorder: true).ConfigureAwait(false);
 
       return response;
+   }
+
+   private static void RestoreFlags(
+      PipelineContext context,
+      bool hadPriorAuthFailure,
+      bool priorAuthFailure,
+      bool hadPriorReplay,
+      bool priorReplay)
+   {
+      if (hadPriorAuthFailure)
+      {
+         context.SetItem(AuditStageRecorder.AuthFailureRecordedKey, priorAuthFailure);
+      }
+      else if (context.TryGetItem<bool>(AuditStageRecorder.AuthFailureRecordedKey, out var currentAuth) && currentAuth)
+      {
+         context.SetItem(AuditStageRecorder.AuthFailureRecordedKey, false);
+      }
+
+      if (hadPriorReplay)
+      {
+         context.SetItem(PipelineContextHelper.IdempotencyReplayedItemKey, priorReplay);
+      }
+      else if (context.TryGetItem<bool>(PipelineContextHelper.IdempotencyReplayedItemKey, out var currentReplay) && currentReplay)
+      {
+         context.SetItem(PipelineContextHelper.IdempotencyReplayedItemKey, false);
+      }
    }
 
    private static bool IsUnrecordedAuthDenial(TResponse response, PipelineContext context, out PipelineError error)
@@ -141,7 +229,8 @@ public sealed class AuditAuthorizationStage<TRequest, TResponse> : IPipelineStag
       if (response is IPipelineResultInspectable inspectable
          && inspectable.TryGetError(out error)
          && error.Kind is PipelineErrorKind.Unauthorized or PipelineErrorKind.Forbidden
-         && !context.TryGetItem<bool>(AuditStageRecorder.AuthFailureRecordedKey, out _))
+         && !(context.TryGetItem<bool>(AuditStageRecorder.AuthFailureRecordedKey, out var recorded) && recorded)
+         && !(context.TryGetItem<bool>(PipelineContextHelper.IdempotencyReplayedItemKey, out var replayed) && replayed))
       {
          return true;
       }

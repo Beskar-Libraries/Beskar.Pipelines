@@ -106,7 +106,8 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
                   error: null,
                   exception: oce,
                   ct,
-                  effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal).ConfigureAwait(false);
+                  effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal,
+                  allowAmbientRecorder: false).ConfigureAwait(false);
             }
             catch (Exception auditEx)
             {
@@ -139,7 +140,8 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
                   error: null,
                   exception: ex,
                   ct,
-                  effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal).ConfigureAwait(false);
+                  effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal,
+                  allowAmbientRecorder: false).ConfigureAwait(false);
             }
             catch (Exception auditEx)
             {
@@ -176,7 +178,8 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
                error,
                exception: null,
                ct,
-               effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal).ConfigureAwait(false);
+               effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal,
+               allowAmbientRecorder: false).ConfigureAwait(false);
          }
       }
       else
@@ -196,7 +199,8 @@ public sealed class AuditStage<TRequest, TResponse> : IPipelineStage<TRequest, T
             error: null,
             exception: null,
             ct,
-            effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal).ConfigureAwait(false);
+            effectivePrincipal: context.IsAuthenticated ? context.Principal : initialPrincipal,
+            allowAmbientRecorder: true).ConfigureAwait(false);
       }
 
       return response;

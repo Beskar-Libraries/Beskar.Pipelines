@@ -55,7 +55,8 @@ internal static class AuditStageRecorder
       PipelineError? error,
       Exception? exception,
       CancellationToken ct,
-      PipelinePrincipal? effectivePrincipal = null)
+      PipelinePrincipal? effectivePrincipal = null,
+      bool allowAmbientRecorder = true)
    {
       var principal = effectivePrincipal ?? context.Principal;
       var hasTenant = principal.IsAuthenticated && !string.IsNullOrEmpty(principal.TenantId);
@@ -84,6 +85,7 @@ internal static class AuditStageRecorder
          context);
 
       CancellationTokenSource? postCancelCts = null;
+      CancellationTokenRegistration postCancelReg = default;
 
       try
       {
@@ -97,7 +99,11 @@ internal static class AuditStageRecorder
          var message = options.MessageFormatter?.Invoke(auditEvent) ?? FormatDefaultMessage(auditEvent);
          CancellationToken auditCt;
 
-         if (ct.IsCancellationRequested)
+         if (!ct.CanBeCanceled)
+         {
+            auditCt = CancellationToken.None;
+         }
+         else if (ct.IsCancellationRequested)
          {
             if (options.PostCancellationWriteTimeout > TimeSpan.Zero)
             {
@@ -109,9 +115,30 @@ internal static class AuditStageRecorder
                auditCt = CancellationToken.None;
             }
          }
+         else if (options.PostCancellationWriteTimeout > TimeSpan.Zero)
+         {
+            postCancelCts = new CancellationTokenSource(Timeout.InfiniteTimeSpan, timeProvider);
+            postCancelReg = ct.UnsafeRegister(
+               static state =>
+               {
+                  var (cts, timeout) = ((CancellationTokenSource, TimeSpan))state!;
+
+                  try
+                  {
+                     cts.CancelAfter(timeout);
+                  }
+                  catch (ObjectDisposedException)
+                  {
+                     // ignored
+                  }
+               },
+               (postCancelCts, options.PostCancellationWriteTimeout));
+
+            auditCt = postCancelCts.Token;
+         }
          else
          {
-            auditCt = ct;
+            auditCt = CancellationToken.None;
          }
 
          if (directRecorder is not null)
@@ -120,7 +147,7 @@ internal static class AuditStageRecorder
             return;
          }
 
-         if (options.UseAmbientRequestServices && context.RequestServices is not null)
+         if (allowAmbientRecorder && options.UseAmbientRequestServices && context.RequestServices is not null)
          {
             var ambientRecorder = context.RequestServices.GetService<IAuditRecorder>();
 
@@ -145,11 +172,13 @@ internal static class AuditStageRecorder
             }
             catch
             {
+               // ignored
             }
          }
       }
       finally
       {
+         postCancelReg.Dispose();
          postCancelCts?.Dispose();
       }
    }
