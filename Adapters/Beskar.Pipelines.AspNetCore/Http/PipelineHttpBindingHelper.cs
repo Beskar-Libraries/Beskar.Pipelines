@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -125,9 +126,13 @@ public static class PipelineHttpBindingHelper
    public static bool TryParseDecimal(string? raw, out decimal value)
       => decimal.TryParse(raw, DecimalStyles, CultureInfo.InvariantCulture, out value);
 
-   /// <summary>Parses a <see cref="DateTimeOffset"/> using <see cref="CultureInfo.InvariantCulture"/> and ISO-8601 round-trip semantics.</summary>
+   /// <summary>Parses a <see cref="DateTimeOffset"/> using <see cref="CultureInfo.InvariantCulture"/> and ISO-8601 round-trip semantics, defaulting offsetless timestamps to UTC.</summary>
    public static bool TryParseDateTimeOffset(string? raw, out DateTimeOffset value)
-      => DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out value);
+      => DateTimeOffset.TryParse(
+         raw,
+         CultureInfo.InvariantCulture,
+         DateTimeStyles.RoundtripKind | DateTimeStyles.AssumeUniversal,
+         out value);
 
    /// <summary>Parses a <see cref="DateOnly"/> using <see cref="CultureInfo.InvariantCulture"/>.</summary>
    public static bool TryParseDateOnly(string? raw, out DateOnly value)
@@ -137,14 +142,41 @@ public static class PipelineHttpBindingHelper
    public static bool TryParseTimeOnly(string? raw, out TimeOnly value)
       => TimeOnly.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out value);
 
-   /// <summary>Parses a defined <typeparamref name="TEnum"/> value case-insensitively without accepting undefined integer values.</summary>
+   /// <summary>Parses any <see cref="ISpanParsable{TSelf}"/> type using <see cref="CultureInfo.InvariantCulture"/>.</summary>
+   public static bool TryParseSpanParsable<T>(string? raw, [MaybeNullWhen(false)] out T value)
+      where T : ISpanParsable<T>
+   {
+      if (raw is null)
+      {
+         value = default;
+         return false;
+      }
+
+      return T.TryParse(raw.AsSpan(), CultureInfo.InvariantCulture, out value);
+   }
+
+   /// <summary>Parses a defined <typeparamref name="TEnum"/> value (or valid combined <see cref="FlagsAttribute"/> bits) case-insensitively without accepting undefined integer values.</summary>
    public static bool TryParseEnum<TEnum>(string? raw, out TEnum value)
       where TEnum : struct, Enum
    {
-      if (Enum.TryParse(raw, ignoreCase: true, out TEnum parsed) && Enum.IsDefined(parsed))
+      if (Enum.TryParse(raw, ignoreCase: true, out TEnum parsed))
       {
-         value = parsed;
-         return true;
+         if (Enum.IsDefined(parsed))
+         {
+            value = parsed;
+            return true;
+         }
+
+         if (EnumMetadataCache<TEnum>.IsFlags)
+         {
+            var bits = ConvertEnumToUInt64(parsed);
+
+            if ((bits & ~EnumMetadataCache<TEnum>.DefinedMask) == 0 && bits != 0)
+            {
+               value = parsed;
+               return true;
+            }
+         }
       }
 
       value = default;
@@ -170,6 +202,9 @@ public static class PipelineHttpBindingHelper
       JsonTypeInfo<T> typeInfo,
       CancellationToken ct)
    {
+      ArgumentNullException.ThrowIfNull(http);
+      ArgumentNullException.ThrowIfNull(typeInfo);
+
       if (!http.Request.HasJsonContentType())
       {
          return (false, default!, PipelineError.Validation("http.json_required", "Request Content-Type must be application/json."));
@@ -205,6 +240,8 @@ public static class PipelineHttpBindingHelper
       HttpContext http,
       CancellationToken ct)
    {
+      ArgumentNullException.ThrowIfNull(http);
+
       if (!http.Request.HasFormContentType)
       {
          return (false, null, PipelineError.Validation("http.form_required", "Request Content-Type must be application/x-www-form-urlencoded or multipart/form-data."));
@@ -232,4 +269,34 @@ public static class PipelineHttpBindingHelper
    /// <summary>Creates a standardized binding validation error for a missing or invalid route, query, header, or cookie parameter.</summary>
    public static PipelineError CreateBindingError(string source, string paramName)
       => PipelineError.Validation("http.invalid_parameter", $"Missing or invalid {source} parameter '{paramName}'.");
+
+   private static ulong ConvertEnumToUInt64<TEnum>(TEnum value)
+      where TEnum : struct, Enum
+      => Unsafe.SizeOf<TEnum>() switch
+      {
+         1 => Unsafe.As<TEnum, byte>(ref value),
+         2 => Unsafe.As<TEnum, ushort>(ref value),
+         4 => Unsafe.As<TEnum, uint>(ref value),
+         8 => Unsafe.As<TEnum, ulong>(ref value),
+         _ => 0UL
+      };
+
+   private static class EnumMetadataCache<TEnum>
+      where TEnum : struct, Enum
+   {
+      public static readonly bool IsFlags = typeof(TEnum).IsDefined(typeof(FlagsAttribute), inherit: false);
+      public static readonly ulong DefinedMask = ComputeDefinedMask();
+
+      private static ulong ComputeDefinedMask()
+      {
+         ulong mask = 0;
+
+         foreach (var val in Enum.GetValues<TEnum>())
+         {
+            mask |= ConvertEnumToUInt64(val);
+         }
+
+         return mask;
+      }
+   }
 }

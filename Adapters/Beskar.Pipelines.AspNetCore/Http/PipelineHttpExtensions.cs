@@ -7,6 +7,7 @@ using Beskar.Pipelines.AspNetCore.Transport;
 using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
+using Beskar.Pipelines.Localization;
 using Beskar.Pipelines.Observability;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -170,23 +171,33 @@ public static class PipelineHttpExtensions
             Indented = false,
             Encoder = jsonTypeInfo.Options.Encoder
          };
-         using var jsonWriter = new Utf8JsonWriter(writer, writerOptions);
+
+         using var frameBuffer = new SseFrameBufferWriter(256);
+         using var jsonWriter = new Utf8JsonWriter(frameBuffer, writerOptions);
          var wroteAnyFrame = false;
 
          try
          {
             await foreach (var item in stream.WithCancellation(ct).ConfigureAwait(false))
             {
+               frameBuffer.Reset();
+               jsonWriter.Reset(frameBuffer);
+               JsonSerializer.Serialize(jsonWriter, item, jsonTypeInfo);
+               jsonWriter.Flush();
+
+               var payloadSpan = frameBuffer.WrittenSpan;
+
+               if (payloadSpan.IndexOfAny((byte)'\r', (byte)'\n') >= 0)
+               {
+                  throw new InvalidOperationException("Serialized SSE JSON payload cannot contain raw carriage return or newline characters.");
+               }
+
                wroteAnyFrame = true;
 
                writer.Write(SseEventPrefix);
                writer.Write(eventNameBytes);
                writer.Write(SseDataPrefix);
-
-               jsonWriter.Reset(writer);
-               JsonSerializer.Serialize(jsonWriter, item, jsonTypeInfo);
-               jsonWriter.Flush();
-
+               writer.Write(payloadSpan);
                writer.Write(SseTerminator);
 
                var flush = await writer.FlushAsync(ct).ConfigureAwait(false);
@@ -236,13 +247,24 @@ public static class PipelineHttpExtensions
                }
                catch
                {
+                  // ignored
                }
             }
 
             if (!wroteAnyFrame && !http.Response.HasStarted)
             {
                var localizer = services?.GetService<IPipelineLocalizer>();
-               var language = pipelineContext?.Language ?? "en";
+               var language = pipelineContext?.Language;
+
+               if (string.IsNullOrEmpty(language))
+               {
+                  var langOptions = services?.GetService<LanguageOptions>();
+                  var rawAcceptLang = http.Request.Headers.AcceptLanguage.ToString();
+                  language = langOptions is not null && !string.IsNullOrEmpty(rawAcceptLang)
+                     ? AcceptLanguageParser.Negotiate(rawAcceptLang, langOptions.SupportedLanguages) ?? langOptions.DefaultLanguage
+                     : (langOptions?.DefaultLanguage ?? "en");
+               }
+
                var message = localizer is not null
                   ? localizer.GetString(language, "unexpected")
                   : "An unexpected error occurred.";

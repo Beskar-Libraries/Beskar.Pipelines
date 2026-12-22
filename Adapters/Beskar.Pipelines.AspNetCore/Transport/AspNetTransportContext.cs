@@ -3,6 +3,7 @@ using System.IO.Pipelines;
 using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
+using Beskar.Pipelines.Dispatch;
 using Beskar.Pipelines.Transports;
 using Microsoft.AspNetCore.Http;
 
@@ -42,9 +43,15 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
       get
       {
          var http = Http;
-         return http.Request.Headers.TryGetValue("X-Correlation-Id", out var values) && values.Count > 0 && !string.IsNullOrWhiteSpace(values[0])
-            ? values[0]!
-            : http.TraceIdentifier;
+
+         if (http.Request.Headers.TryGetValue("X-Correlation-Id", out var values) && values.Count > 0)
+         {
+            return PipelineContextHelper.TryNormalizeCorrelationId(values[0], out var normalized)
+               ? normalized
+               : string.Empty;
+         }
+
+         return http.TraceIdentifier;
       }
    }
 
@@ -58,7 +65,7 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    public string? Scheme => Http.Request.Scheme;
 
    /// <inheritdoc />
-   public string? Host => Http.Request.Host.HasValue ? Http.Request.Host.Value : null;
+   public string? Host => Http.Request.Host.HasValue ? Http.Request.Host.ToUriComponent() : null;
 
    /// <inheritdoc />
    public PipeReader InputPipe => Http.Request.BodyReader;
@@ -112,7 +119,7 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    public void SetContentType(string contentType)
    {
       ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
-      ValidateHeaderValue(contentType, nameof(contentType));
+      RawHttpCookieFormatter.ValidateHeaderValue(contentType, nameof(contentType));
 
       var response = Http.Response;
 
@@ -191,8 +198,8 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    /// <inheritdoc />
    public void SetResponseMetadata(string key, string value)
    {
-      ValidateHeaderName(key, nameof(key));
-      ValidateHeaderValue(value, nameof(value));
+      RawHttpCookieFormatter.ValidateHeaderName(key, nameof(key));
+      RawHttpCookieFormatter.ValidateHeaderValue(value, nameof(value));
 
       var response = Http.Response;
 
@@ -242,7 +249,17 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    /// <inheritdoc />
    public void SetCookie(string name, string value, in CookieSpec spec = default)
    {
+      RawHttpCookieFormatter.ValidateCookieName(name, nameof(name));
+      ArgumentNullException.ThrowIfNull(value);
+
       var effectivePath = string.IsNullOrEmpty(spec.Path) ? "/" : spec.Path;
+      RawHttpCookieFormatter.ValidateCookiePath(effectivePath, nameof(spec));
+
+      if (!string.IsNullOrEmpty(spec.Domain))
+      {
+         RawHttpCookieFormatter.ValidateCookieDomain(spec.Domain, nameof(spec));
+      }
+
       RawHttpCookieFormatter.ValidateCookieSecurityConstraints(name, effectivePath, spec.Domain, spec.Secure, spec.SameSite, nameof(spec));
 
       var response = Http.Response;
@@ -268,11 +285,18 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    /// <inheritdoc />
    public void DeleteCookie(string name, string path = "/", string? domain = null)
    {
-      ArgumentException.ThrowIfNullOrWhiteSpace(name);
+      RawHttpCookieFormatter.ValidateCookieName(name, nameof(name));
 
       var effectivePath = string.IsNullOrEmpty(path) ? "/" : path;
-      var requiresSecure = name.StartsWith("__Host-", StringComparison.Ordinal)
-         || name.StartsWith("__Secure-", StringComparison.Ordinal);
+      RawHttpCookieFormatter.ValidateCookiePath(effectivePath, nameof(path));
+
+      if (!string.IsNullOrEmpty(domain))
+      {
+         RawHttpCookieFormatter.ValidateCookieDomain(domain, nameof(domain));
+      }
+
+      var requiresSecure = name.StartsWith("__Host-", StringComparison.OrdinalIgnoreCase)
+         || name.StartsWith("__Secure-", StringComparison.OrdinalIgnoreCase);
 
       RawHttpCookieFormatter.ValidateCookieSecurityConstraints(
          name,
@@ -302,12 +326,19 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
    /// <inheritdoc />
    public void DeleteCookie(string name, in CookieSpec spec)
    {
-      ArgumentException.ThrowIfNullOrWhiteSpace(name);
+      RawHttpCookieFormatter.ValidateCookieName(name, nameof(name));
 
       var effectivePath = string.IsNullOrEmpty(spec.Path) ? "/" : spec.Path;
+      RawHttpCookieFormatter.ValidateCookiePath(effectivePath, nameof(spec));
+
+      if (!string.IsNullOrEmpty(spec.Domain))
+      {
+         RawHttpCookieFormatter.ValidateCookieDomain(spec.Domain, nameof(spec));
+      }
+
       var requiresSecure = spec.Secure
-         || name.StartsWith("__Host-", StringComparison.Ordinal)
-         || name.StartsWith("__Secure-", StringComparison.Ordinal);
+         || name.StartsWith("__Host-", StringComparison.OrdinalIgnoreCase)
+         || name.StartsWith("__Secure-", StringComparison.OrdinalIgnoreCase);
 
       RawHttpCookieFormatter.ValidateCookieSecurityConstraints(
          name,
@@ -334,33 +365,6 @@ public sealed class AspNetTransportContext : ITransportContext, ICookieTransport
       };
 
       response.Cookies.Delete(name, options);
-   }
-
-   private static void ValidateHeaderName(string name, string paramName)
-   {
-      ArgumentException.ThrowIfNullOrWhiteSpace(name, paramName);
-
-      if (name.AsSpan().ContainsAnyExcept(RawHttpCookieFormatter.AllowedNameChars))
-      {
-         throw new ArgumentException("HTTP header name contains invalid RFC 9110 token characters.", paramName);
-      }
-   }
-
-   private static void ValidateHeaderValue(string value, string paramName)
-   {
-      ArgumentNullException.ThrowIfNull(value, paramName);
-
-      var span = value.AsSpan();
-
-      for (var i = 0; i < span.Length; i++)
-      {
-         var ch = span[i];
-
-         if (ch != '\t' && ch is < '\x20' or > '\x7E')
-         {
-            throw new ArgumentException("HTTP header value contains forbidden control or non-ASCII characters.", paramName);
-         }
-      }
    }
 
    private static SameSiteMode MapSameSite(CookieSameSite sameSite)
