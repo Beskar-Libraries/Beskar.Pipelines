@@ -11,6 +11,7 @@ namespace Beskar.Pipelines.Transports;
 public sealed class InMemoryTransportContext
    : ITransportContext, ICookieTransport, IStreamPushTransport, IInputPipeTransport, IOutputPipeTransport, IFormTransport
 {
+   private readonly Lock _responseLock = new();
    private readonly Dictionary<string, string> _requestMetadata = new(StringComparer.OrdinalIgnoreCase);
    private readonly Dictionary<string, string> _responseMetadata = new(StringComparer.OrdinalIgnoreCase);
    private readonly Dictionary<string, string> _requestCookies = new(StringComparer.Ordinal);
@@ -99,8 +100,11 @@ public sealed class InMemoryTransportContext
    /// <inheritdoc />
    public void SetContentType(string contentType)
    {
-      ResponseContentType = contentType;
-      _responseMetadata["Content-Type"] = contentType;
+      lock (_responseLock)
+      {
+         ResponseContentType = contentType;
+         _responseMetadata["Content-Type"] = contentType;
+      }
    }
 
    /// <summary>Sets an incoming metadata or header value before dispatch.</summary>
@@ -140,14 +144,17 @@ public sealed class InMemoryTransportContext
    /// <summary>Clears all recorded metadata, cookies, frames, and pipe references for clean reuse.</summary>
    public void Reset(string? remoteAddress = "127.0.0.1", string correlationId = "")
    {
-      _requestMetadata.Clear();
-      _responseMetadata.Clear();
-      _requestCookies.Clear();
-      _responseCookies.Clear();
-      _deletedCookies.Clear();
-      _pushedFrames.Clear();
-      _formFields?.Clear();
-      _formFiles?.Clear();
+      lock (_responseLock)
+      {
+         _requestMetadata.Clear();
+         _responseMetadata.Clear();
+         _requestCookies.Clear();
+         _responseCookies.Clear();
+         _deletedCookies.Clear();
+         _pushedFrames.Clear();
+         _formFields?.Clear();
+         _formFiles?.Clear();
+      }
 
       _inputPipe = null;
       _outputPipe = null;
@@ -165,7 +172,12 @@ public sealed class InMemoryTransportContext
 
    /// <inheritdoc />
    public void SetResponseMetadata(string key, string value)
-      => _responseMetadata[key] = value;
+   {
+      lock (_responseLock)
+      {
+         _responseMetadata[key] = value;
+      }
+   }
 
    /// <inheritdoc />
    public bool TryGetFeature<TFeature>([NotNullWhen(true)] out TFeature? feature)
@@ -219,15 +231,30 @@ public sealed class InMemoryTransportContext
 
    /// <inheritdoc />
    public void SetCookie(string name, string value, in CookieSpec spec = default)
-      => _responseCookies.Add(new RecordedCookie(name, value, spec));
+   {
+      lock (_responseLock)
+      {
+         _responseCookies.Add(new RecordedCookie(name, value, spec));
+      }
+   }
 
    /// <inheritdoc />
    public void DeleteCookie(string name, string path = "/", string? domain = null)
-      => _deletedCookies.Add(name);
+   {
+      lock (_responseLock)
+      {
+         _deletedCookies.Add(name);
+      }
+   }
 
    /// <inheritdoc />
    public void DeleteCookie(string name, in CookieSpec spec)
-      => _deletedCookies.Add(name);
+   {
+      lock (_responseLock)
+      {
+         _deletedCookies.Add(name);
+      }
+   }
 
    /// <inheritdoc />
    public ValueTask PushAsync(string eventName, ReadOnlyMemory<byte> payload, CancellationToken ct = default)
@@ -237,7 +264,13 @@ public sealed class InMemoryTransportContext
          return ValueTask.FromCanceled(ct);
       }
 
-      _pushedFrames.Add(new PushedFrame(eventName, payload.ToArray()));
+      var copy = payload.ToArray();
+
+      lock (_responseLock)
+      {
+         _pushedFrames.Add(new PushedFrame(eventName, copy));
+      }
+
       return ValueTask.CompletedTask;
    }
 }

@@ -6,6 +6,7 @@ using Beskar.Pipelines.Contracts.Attributes;
 using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
+using Beskar.Pipelines.Dispatch;
 using Beskar.Pipelines.Observability;
 
 namespace Beskar.Pipelines.Stages;
@@ -91,6 +92,7 @@ public sealed class IdempotencyStage<TRequest, TResponse> : IPipelineStage<TRequ
       if (status == IdempotencyAcquireResult.Replayed)
       {
          _metrics?.RecordIdempotentReplay();
+         context.SetItem(PipelineContextHelper.IdempotencyReplayedItemKey, true);
          context.Transport.SetResponseMetadata(ReplayHeaderName, "true");
          return ValueTask.FromResult(cached!);
       }
@@ -167,7 +169,7 @@ public sealed class IdempotencyStage<TRequest, TResponse> : IPipelineStage<TRequ
 
       if (request is ICacheKeyable keyable)
       {
-         raw = keyable.GetCacheKey();
+         raw = keyable.GetCacheKey() ?? string.Empty;
       }
       else if (policy.ValidatePayload)
       {

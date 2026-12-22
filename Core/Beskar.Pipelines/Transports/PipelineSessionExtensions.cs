@@ -18,11 +18,12 @@ public static class PipelineSessionExtensions
          ArgumentException.ThrowIfNullOrWhiteSpace(token);
          ArgumentNullException.ThrowIfNull(options);
 
-         if (context.Transport.TryGetFeature<ICookieTransport>(out var cookies))
+         if (!string.IsNullOrEmpty(options.CookieName)
+            && context.Transport.TryGetFeature<ICookieTransport>(out var cookies))
          {
             cookies.SetCookie(options.CookieName, token, CookieSpec.SecureSession(options.TokenLifetime, secure: secureCookie));
          }
-         else
+         else if (!string.IsNullOrEmpty(options.FallbackTokenMetadataKey))
          {
             context.Transport.SetResponseMetadata(options.FallbackTokenMetadataKey, token);
          }
@@ -46,11 +47,12 @@ public static class PipelineSessionExtensions
 
          context.Principal = PipelinePrincipal.Anonymous;
 
-         if (context.Transport.TryGetFeature<ICookieTransport>(out var cookies))
+         if (!string.IsNullOrEmpty(options.CookieName)
+            && context.Transport.TryGetFeature<ICookieTransport>(out var cookies))
          {
             cookies.DeleteCookie(options.CookieName, CookieSpec.SecureSession(TimeSpan.Zero, secure: secureCookie));
          }
-         else
+         else if (!string.IsNullOrEmpty(options.FallbackTokenMetadataKey))
          {
             context.Transport.SetResponseMetadata(options.FallbackTokenMetadataKey, string.Empty);
          }

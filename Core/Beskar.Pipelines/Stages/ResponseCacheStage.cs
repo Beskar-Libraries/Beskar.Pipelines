@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Beskar.Memory.Owners;
 using Beskar.Pipelines.Contracts.Attributes;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
@@ -89,9 +92,11 @@ public sealed class ResponseCacheStage<TRequest, TResponse> : IPipelineStage<TRe
 
    private static string BuildCacheKey(TRequest request, PipelineContext context, ResponseCachePolicy policy)
    {
-      var reqKey = request is ICacheKeyable keyable
-         ? keyable.GetCacheKey()
+      var rawReqKey = request is ICacheKeyable keyable
+         ? (keyable.GetCacheKey() ?? string.Empty)
          : (request?.ToString() ?? string.Empty);
+
+      var reqKey = rawReqKey.Length > 256 ? HashLongKey(rawReqKey) : rawReqKey;
 
       var langPart = policy.VaryByLanguage ? context.Language : "*";
       var userPart = policy.VaryByPrincipal
@@ -104,5 +109,17 @@ public sealed class ResponseCacheStage<TRequest, TResponse> : IPipelineStage<TRe
       return string.Create(
          CultureInfo.InvariantCulture,
          $"{policy.ScopePrefix.Length}:{policy.ScopePrefix}|{langFlag}:{langPart.Length}:{langPart}|{userFlag}:{userPart.Length}:{userPart}|{reqKey.Length}:{reqKey}");
+   }
+
+   private static string HashLongKey(string raw)
+   {
+      var maxByteCount = Encoding.UTF8.GetMaxByteCount(raw.Length);
+      Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+
+      using var owner = SpanOwner<byte>.Allocate(maxByteCount);
+      var written = Encoding.UTF8.GetBytes(raw.AsSpan(), owner.Span);
+      SHA256.HashData(owner.Span[..written], hash);
+
+      return string.Concat("sha256:", Convert.ToHexStringLower(hash));
    }
 }

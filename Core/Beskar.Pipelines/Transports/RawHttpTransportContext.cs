@@ -10,6 +10,7 @@ namespace Beskar.Pipelines.Transports;
 /// </summary>
 public sealed class RawHttpTransportContext : ITransportContext, ICookieTransport, IInputPipeTransport, IOutputPipeTransport, IHttpRequestMetadata
 {
+   private readonly Lock _responseLock = new();
    private readonly Dictionary<string, string> _requestHeaders = new(StringComparer.OrdinalIgnoreCase);
    private readonly Dictionary<string, string> _responseHeaders = new(StringComparer.OrdinalIgnoreCase);
    private readonly List<string> _setCookieHeaders = [];
@@ -17,6 +18,7 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
    private PipeReader? _inputPipe;
    private PipeWriter? _outputPipe;
    private string _httpMethod = string.Empty;
+   private string? _host;
 
    /// <summary>Initializes a new <see cref="RawHttpTransportContext"/>.</summary>
    public RawHttpTransportContext(string? remoteAddress = null, string correlationId = "")
@@ -45,7 +47,13 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
    public string? Scheme { get; set; }
 
    /// <inheritdoc />
-   public string? Host { get; set; }
+   public string? Host
+   {
+      get => !string.IsNullOrEmpty(_host)
+         ? _host
+         : (_requestHeaders.TryGetValue("Host", out var headerHost) && !string.IsNullOrWhiteSpace(headerHost) ? headerHost : null);
+      set => _host = value;
+   }
 
    /// <inheritdoc />
    public PipeReader InputPipe => _inputPipe
@@ -94,10 +102,13 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
    public void SetContentType(string contentType)
    {
       ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
-      ValidateHeaderValue(contentType, nameof(contentType));
+      RawHttpCookieFormatter.ValidateHeaderValue(contentType, nameof(contentType));
 
-      ResponseContentType = contentType;
-      _responseHeaders["Content-Type"] = contentType;
+      lock (_responseLock)
+      {
+         ResponseContentType = contentType;
+         _responseHeaders["Content-Type"] = contentType;
+      }
    }
 
    /// <summary>Configures HTTP method and target origin metadata for cookie CSRF validation.</summary>
@@ -135,15 +146,18 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
    /// <summary>Clears all request, response, and pipe references so this transport instance can be safely pooled and reused.</summary>
    public void Reset(string? remoteAddress = null, string correlationId = "")
    {
-      _requestHeaders.Clear();
-      _responseHeaders.Clear();
-      _setCookieHeaders.Clear();
+      lock (_responseLock)
+      {
+         _requestHeaders.Clear();
+         _responseHeaders.Clear();
+         _setCookieHeaders.Clear();
+      }
 
       _inputPipe = null;
       _outputPipe = null;
       _httpMethod = string.Empty;
       Scheme = null;
-      Host = null;
+      _host = null;
       ContentLength = null;
       ContentType = null;
       ResponseContentType = null;
@@ -159,10 +173,13 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
    /// <inheritdoc />
    public void SetResponseMetadata(string key, string value)
    {
-      ValidateHeaderName(key, nameof(key));
-      ValidateHeaderValue(value, nameof(value));
+      RawHttpCookieFormatter.ValidateHeaderName(key, nameof(key));
+      RawHttpCookieFormatter.ValidateHeaderValue(value, nameof(value));
 
-      _responseHeaders[key] = value;
+      lock (_responseLock)
+      {
+         _responseHeaders[key] = value;
+      }
    }
 
    /// <inheritdoc />
@@ -211,40 +228,34 @@ public sealed class RawHttpTransportContext : ITransportContext, ICookieTranspor
 
    /// <inheritdoc />
    public void SetCookie(string name, string value, in CookieSpec spec = default)
-      => _setCookieHeaders.Add(RawHttpCookieFormatter.FormatSetCookie(name, value, in spec));
-
-   /// <inheritdoc />
-   public void DeleteCookie(string name, string path = "/", string? domain = null)
-      => _setCookieHeaders.Add(RawHttpCookieFormatter.FormatDeleteCookie(name, path, domain));
-
-   /// <inheritdoc />
-   public void DeleteCookie(string name, in CookieSpec spec)
-      => _setCookieHeaders.Add(RawHttpCookieFormatter.FormatDeleteCookie(name, in spec));
-
-   private static void ValidateHeaderName(string name, string paramName)
    {
-      ArgumentException.ThrowIfNullOrWhiteSpace(name, paramName);
+      var formatted = RawHttpCookieFormatter.FormatSetCookie(name, value, in spec);
 
-      if (name.AsSpan().ContainsAnyExcept(RawHttpCookieFormatter.AllowedNameChars))
+      lock (_responseLock)
       {
-         throw new ArgumentException("HTTP header name contains invalid RFC 9110 token characters.", paramName);
+         _setCookieHeaders.Add(formatted);
       }
    }
 
-   private static void ValidateHeaderValue(string value, string paramName)
+   /// <inheritdoc />
+   public void DeleteCookie(string name, string path = "/", string? domain = null)
    {
-      ArgumentNullException.ThrowIfNull(value, paramName);
+      var formatted = RawHttpCookieFormatter.FormatDeleteCookie(name, path, domain);
 
-      var span = value.AsSpan();
-
-      for (var i = 0; i < span.Length; i++)
+      lock (_responseLock)
       {
-         var ch = span[i];
+         _setCookieHeaders.Add(formatted);
+      }
+   }
 
-         if (ch != '\t' && ch is < '\x20' or > '\x7E')
-         {
-            throw new ArgumentException("HTTP header value contains forbidden control or non-ASCII characters.", paramName);
-         }
+   /// <inheritdoc />
+   public void DeleteCookie(string name, in CookieSpec spec)
+   {
+      var formatted = RawHttpCookieFormatter.FormatDeleteCookie(name, in spec);
+
+      lock (_responseLock)
+      {
+         _setCookieHeaders.Add(formatted);
       }
    }
 }

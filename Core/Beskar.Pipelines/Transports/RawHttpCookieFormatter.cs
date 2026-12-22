@@ -98,7 +98,10 @@ public static class RawHttpCookieFormatter
 
       if (spec.MaxAge.HasValue)
       {
-         var seconds = Math.Max(0L, (long)spec.MaxAge.Value.TotalSeconds);
+         var maxAge = spec.MaxAge.Value;
+         var seconds = maxAge <= TimeSpan.Zero
+            ? 0L
+            : Math.Max(1L, (long)Math.Ceiling(maxAge.TotalSeconds));
          sb.Append("; Max-Age=").Append(seconds.ToString(CultureInfo.InvariantCulture));
       }
 
@@ -155,8 +158,8 @@ public static class RawHttpCookieFormatter
          ValidateCookieDomain(domain, nameof(domain));
       }
 
-      var isHostPrefix = name.StartsWith("__Host-", StringComparison.Ordinal);
-      var isSecurePrefix = name.StartsWith("__Secure-", StringComparison.Ordinal);
+      var isHostPrefix = name.StartsWith("__Host-", StringComparison.OrdinalIgnoreCase);
+      var isSecurePrefix = name.StartsWith("__Secure-", StringComparison.OrdinalIgnoreCase);
       var effectiveSecure = secure || isHostPrefix || isSecurePrefix;
 
       if (isHostPrefix)
@@ -219,7 +222,8 @@ public static class RawHttpCookieFormatter
          spec.HttpOnly,
          spec.SameSite);
 
-   internal static void ValidateCookieSecurityConstraints(
+   /// <summary>Validates cookie prefix and SameSite security invariants.</summary>
+   public static void ValidateCookieSecurityConstraints(
       string name,
       string effectivePath,
       string? domain,
@@ -227,30 +231,62 @@ public static class RawHttpCookieFormatter
       CookieSameSite sameSite,
       string paramName)
    {
+      ArgumentException.ThrowIfNullOrWhiteSpace(name, paramName);
+
       if (sameSite == CookieSameSite.None && !secure)
       {
          throw new ArgumentException("Cookies with SameSite=None must also specify Secure=true.", paramName);
       }
 
-      if (name.StartsWith("__Secure-", StringComparison.Ordinal) && !secure)
+      if (name.StartsWith("__Secure-", StringComparison.OrdinalIgnoreCase) && !secure)
       {
          throw new ArgumentException("Cookies with the __Secure- prefix require Secure=true.", paramName);
       }
 
-      if (name.StartsWith("__Host-", StringComparison.Ordinal)
+      if (name.StartsWith("__Host-", StringComparison.OrdinalIgnoreCase)
          && (!secure || !string.IsNullOrEmpty(domain) || !string.Equals(effectivePath, "/", StringComparison.Ordinal)))
       {
          throw new ArgumentException("Cookies with the __Host- prefix require Secure=true, Path='/', and no Domain attribute.", paramName);
       }
    }
 
-   private static void ValidateCookieName(string name)
+   /// <summary>Validates that <paramref name="name"/> is a non-empty RFC 6265 / RFC 9110 token.</summary>
+   public static void ValidateCookieName(string name, string paramName = "name")
    {
-      ArgumentException.ThrowIfNullOrWhiteSpace(name);
+      ArgumentException.ThrowIfNullOrWhiteSpace(name, paramName);
 
       if (name.AsSpan().ContainsAnyExcept(AllowedNameChars))
       {
-         throw new ArgumentException("Cookie name contains invalid RFC 6265 token characters.", nameof(name));
+         throw new ArgumentException("Cookie name contains invalid RFC 6265 token characters.", paramName);
+      }
+   }
+
+   /// <summary>Validates that <paramref name="name"/> is a valid RFC 9110 HTTP header token.</summary>
+   public static void ValidateHeaderName(string name, string paramName = "name")
+   {
+      ArgumentException.ThrowIfNullOrWhiteSpace(name, paramName);
+
+      if (name.AsSpan().ContainsAnyExcept(AllowedNameChars))
+      {
+         throw new ArgumentException("HTTP header name contains invalid RFC 9110 token characters.", paramName);
+      }
+   }
+
+   /// <summary>Validates that <paramref name="value"/> contains no forbidden HTTP header control or non-ASCII characters.</summary>
+   public static void ValidateHeaderValue(string value, string paramName = "value")
+   {
+      ArgumentNullException.ThrowIfNull(value, paramName);
+
+      var span = value.AsSpan();
+
+      for (var i = 0; i < span.Length; i++)
+      {
+         var ch = span[i];
+
+         if (ch != '\t' && ch is < '\x20' or > '\x7E')
+         {
+            throw new ArgumentException("HTTP header value contains forbidden control or non-ASCII characters.", paramName);
+         }
       }
    }
 
@@ -271,7 +307,8 @@ public static class RawHttpCookieFormatter
       }
    }
 
-   private static void ValidateCookiePath(string path, string paramName)
+   /// <summary>Validates that <paramref name="path"/> contains no control, semicolon, or non-ASCII characters.</summary>
+   public static void ValidateCookiePath(string path, string paramName = "path")
    {
       ArgumentNullException.ThrowIfNull(path, paramName);
 
@@ -288,7 +325,8 @@ public static class RawHttpCookieFormatter
       }
    }
 
-   private static void ValidateCookieDomain(string domain, string paramName)
+   /// <summary>Validates that <paramref name="domain"/> contains only valid hostname characters.</summary>
+   public static void ValidateCookieDomain(string domain, string paramName = "domain")
    {
       ArgumentNullException.ThrowIfNull(domain, paramName);
 

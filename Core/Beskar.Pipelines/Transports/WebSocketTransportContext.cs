@@ -9,6 +9,7 @@ namespace Beskar.Pipelines.Transports;
 /// </summary>
 public sealed class WebSocketTransportContext : ITransportContext, IStreamPushTransport, IInputPipeTransport, IOutputPipeTransport
 {
+   private readonly Lock _responseLock = new();
    private readonly Dictionary<string, string> _requestHeaders = new(StringComparer.OrdinalIgnoreCase);
    private readonly Dictionary<string, string> _responseHeaders = new(StringComparer.OrdinalIgnoreCase);
    private readonly List<PushedFrame> _pushedFrames = [];
@@ -87,8 +88,11 @@ public sealed class WebSocketTransportContext : ITransportContext, IStreamPushTr
    /// <inheritdoc />
    public void SetContentType(string contentType)
    {
-      ResponseContentType = contentType;
-      _responseHeaders["Content-Type"] = contentType;
+      lock (_responseLock)
+      {
+         ResponseContentType = contentType;
+         _responseHeaders["Content-Type"] = contentType;
+      }
    }
 
    /// <summary>Sets an incoming envelope header before dispatch.</summary>
@@ -101,9 +105,12 @@ public sealed class WebSocketTransportContext : ITransportContext, IStreamPushTr
    /// <summary>Clears headers, pushed frames, and pipe references so this transport can be reused safely.</summary>
    public void Reset(string? remoteAddress = null, string correlationId = "")
    {
-      _requestHeaders.Clear();
-      _responseHeaders.Clear();
-      _pushedFrames.Clear();
+      lock (_responseLock)
+      {
+         _requestHeaders.Clear();
+         _responseHeaders.Clear();
+         _pushedFrames.Clear();
+      }
 
       _inputPipe = null;
       _outputPipe = null;
@@ -121,7 +128,12 @@ public sealed class WebSocketTransportContext : ITransportContext, IStreamPushTr
 
    /// <inheritdoc />
    public void SetResponseMetadata(string key, string value)
-      => _responseHeaders[key] = value;
+   {
+      lock (_responseLock)
+      {
+         _responseHeaders[key] = value;
+      }
+   }
 
    /// <inheritdoc />
    public bool TryGetFeature<TFeature>([NotNullWhen(true)] out TFeature? feature)
@@ -159,7 +171,12 @@ public sealed class WebSocketTransportContext : ITransportContext, IStreamPushTr
 
       if (_recordPushedFrames)
       {
-         _pushedFrames.Add(new PushedFrame(eventName, payload.ToArray()));
+         var copy = payload.ToArray();
+
+         lock (_responseLock)
+         {
+            _pushedFrames.Add(new PushedFrame(eventName, copy));
+         }
       }
 
       return _pushCallback is not null

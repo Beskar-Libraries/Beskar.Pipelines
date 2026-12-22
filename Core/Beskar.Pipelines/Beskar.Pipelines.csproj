@@ -10,20 +10,15 @@
 
    <ItemGroup>
       <ProjectReference Include="..\Beskar.Pipelines.Contracts\Beskar.Pipelines.Contracts.csproj" />
-      <ProjectReference Include="..\..\Generators\Beskar.Pipelines.Generator\Beskar.Pipelines.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+      <ProjectReference Include="..\..\Generators\Beskar.Pipelines.Generator\Beskar.Pipelines.Generator.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
    </ItemGroup>
 
    <ItemGroup>
       <PackageReference Include="Beskar.Memory" />
-      <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
    </ItemGroup>
 
    <ItemGroup>
       <InternalsVisibleTo Include="Beskar.Pipelines.Tests" />
-      <InternalsVisibleTo Include="Beskar.Pipelines.AspNetCore" />
-      <InternalsVisibleTo Include="Beskar.Pipelines.Mqtt" />
-      <InternalsVisibleTo Include="Beskar.Pipelines.Audit" />
-      <InternalsVisibleTo Include="Beskar.Pipelines.FeatureFlags" />
    </ItemGroup>
 
    <PropertyGroup>
@@ -31,8 +26,12 @@
    </PropertyGroup>
 
    <Target Name="PackAnalyzer">
+      <PropertyGroup>
+         <_GeneratorAssemblyPath>$(MSBuildThisFileDirectory)..\..\Generators\Beskar.Pipelines.Generator\bin\$(Configuration)\netstandard2.0\Beskar.Pipelines.Generator.dll</_GeneratorAssemblyPath>
+      </PropertyGroup>
+      <Error Condition="!Exists('$(_GeneratorAssemblyPath)')" Text="Expected bundled source generator assembly was not found at '$(_GeneratorAssemblyPath)'. Build Beskar.Pipelines.Generator before packing." />
       <ItemGroup>
-         <TfmSpecificPackageFile Include="..\..\Generators\Beskar.Pipelines.Generator\bin\$(Configuration)\netstandard2.0\Beskar.Pipelines.Generator.dll" PackagePath="analyzers/dotnet/cs" />
+         <TfmSpecificPackageFile Include="$(_GeneratorAssemblyPath)" PackagePath="analyzers/dotnet/cs" />
       </ItemGroup>
    </Target>
 
