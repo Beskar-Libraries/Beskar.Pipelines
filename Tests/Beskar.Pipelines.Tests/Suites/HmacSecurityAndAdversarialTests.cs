@@ -484,8 +484,8 @@ public sealed class HmacSecurityAndAdversarialTests
    public async Task PrePopulatedPrincipalRevalidatesExpiryAndRevocationAndCopiesRoleScopeArrays()
    {
       var clock = new ManualTimeProvider();
-      var mutableRoles = new[] { "member" };
-      var mutableScopes = new[] { "read" };
+      string[] mutableRoles = ["member"];
+      string[] mutableScopes = ["read"];
       var principal = new PipelinePrincipal("u-imm", "Imm", "t1", mutableRoles, mutableScopes, clock.GetUtcNow().AddMinutes(10), "jti-prepop");
 
       mutableRoles[0] = "admin";

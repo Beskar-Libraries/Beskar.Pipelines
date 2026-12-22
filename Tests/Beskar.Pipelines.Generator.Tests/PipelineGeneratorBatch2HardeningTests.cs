@@ -802,7 +802,7 @@ public sealed class PipelineGeneratorBatch2HardeningTests
       await Assert.That(result.Diagnostics.Length).IsEqualTo(0);
       await Assert.That(comp.GetDiagnostics().Any(static d => d.Severity == DiagnosticSeverity.Error)).IsFalse();
       await Assert.That(endpointCode.Contains("float.IsFinite", StringComparison.Ordinal)).IsTrue();
-      await Assert.That(endpointCode.Contains("global::Sample.OrderCode.TryParse", StringComparison.Ordinal)).IsTrue();
+      await Assert.That(endpointCode.Contains("TryParseSpanParsable<global::Sample.OrderCode>", StringComparison.Ordinal)).IsTrue();
       await Assert.That(endpointCode.Contains("http.Response.StatusCode = 204;", StringComparison.Ordinal)).IsTrue();
       await Assert.That(endpointCode.Contains("GetRequiredTypeInfo<global::Beskar.Pipelines.Contracts.Models.PipelineUnit>", StringComparison.Ordinal)).IsFalse();
    }

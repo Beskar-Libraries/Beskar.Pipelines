@@ -40,7 +40,7 @@ public sealed class MqttHardeningAndConcurrencyTests
 
       await broker.StartAsync();
 
-      var governance = new MqttPipelineServerGovernance(broker, secret);
+      var governance = new MqttPipelineServerGovernance(broker, secret, timeProvider: clock);
       var pub = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
       var subClient = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
 
@@ -416,7 +416,7 @@ public sealed class MqttHardeningAndConcurrencyTests
          PreviousHmacSecrets = [oldSecret]
       };
 
-      using var governance = new MqttPipelineServerGovernance(broker, govOptions);
+      using var governance = new MqttPipelineServerGovernance(broker, govOptions, clock);
 
       var clientOld = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
       var clientNew = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));

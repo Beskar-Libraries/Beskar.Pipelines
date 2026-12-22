@@ -15,6 +15,7 @@
 
    <ItemGroup>
       <PackageReference Include="Beskar.Networking.Transports.Memory" />
+      <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
       <PackageReference Include="TUnit" />
    </ItemGroup>
 

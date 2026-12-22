@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Pipelines;
 using System.Text;
 using Beskar.Pipelines.AspNetCore.Http;
@@ -73,7 +74,7 @@ public sealed class AspNetTransportAndBindingTests
       await Assert.That(PipelineHttpBindingHelper.TryParseInt64("9999999999", out var lVal) && lVal == 9999999999L).IsTrue();
       await Assert.That(PipelineHttpBindingHelper.TryParseDouble("3.5", out var dVal) && dVal == 3.5d).IsTrue();
       await Assert.That(PipelineHttpBindingHelper.TryParseDecimal("19.99", out var mVal) && mVal == 19.99m).IsTrue();
-      await Assert.That(PipelineHttpBindingHelper.TryParseGuid(guid.ToString("D"), out var gVal) && gVal == guid).IsTrue();
+      await Assert.That(PipelineHttpBindingHelper.TryParseGuid(guid.ToString("D", CultureInfo.InvariantCulture), out var gVal) && gVal == guid).IsTrue();
       await Assert.That(PipelineHttpBindingHelper.TryParseDateTimeOffset("2026-06-15T12:00:00Z", out _)).IsTrue();
       await Assert.That(PipelineHttpBindingHelper.TryParseDateOnly("2026-06-15", out var dateVal) && dateVal == new DateOnly(2026, 6, 15)).IsTrue();
       await Assert.That(PipelineHttpBindingHelper.TryParseTimeOnly("14:30:00", out var tVal) && tVal == new TimeOnly(14, 30, 0)).IsTrue();

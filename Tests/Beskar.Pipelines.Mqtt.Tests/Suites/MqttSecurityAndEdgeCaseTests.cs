@@ -40,7 +40,8 @@ public sealed class MqttSecurityAndEdgeCaseTests
 
       await broker.StartAsync();
 
-      var governance = new MqttPipelineServerGovernance(broker, secret);
+      var clock = new MqttTestClock();
+      var governance = new MqttPipelineServerGovernance(broker, secret, timeProvider: clock);
       var client = MqttClientFactory.Create(new MemoryNetworkClient(new MemoryTransportOptions()));
       await client.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("gov-sec-c").WithProtocolVersion(MqttProtocolVersion.V50).Build());
 
@@ -49,8 +50,19 @@ public sealed class MqttSecurityAndEdgeCaseTests
          const string topic = "beskar/pipelines/events/orders/created";
          var topicUtf8 = Encoding.UTF8.GetBytes(topic);
          var payload = Encoding.UTF8.GetBytes("""{"orderId":"A1","amount":10}""");
+         var tsUtf8 = Encoding.UTF8.GetBytes(clock.GetUtcNow().ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture));
+
+         var baseline = new PublishOptions(128)
+         {
+            TopicUtf8Bytes = topicUtf8,
+            Payload = new ReadOnlySequence<byte>(payload),
+            QualityOfService = QualityOfServiceType.AtLeastOnce
+         };
+         baseline.UserProperties.Add(MqttPipelineHeaders.TimestampUtf8, tsUtf8);
+         baseline.UserProperties.Add(MqttPipelineHeaders.RetainUtf8, MqttPipelineHeaders.RetainFalseUtf8);
+
          var validSig = new byte[MqttPipelineSignature.SignatureUtf8Length];
-         MqttPipelineSignature.WriteSignatureUtf8(topicUtf8, payload, keyBytes, validSig);
+         MqttPipelineSignature.WriteSignatureUtf8(topicUtf8, payload, baseline.UserProperties, "x-beskar-signature"u8, keyBytes, validSig);
 
          var dupPub = new PublishOptions(128)
          {
@@ -58,6 +70,8 @@ public sealed class MqttSecurityAndEdgeCaseTests
             Payload = new ReadOnlySequence<byte>(payload),
             QualityOfService = QualityOfServiceType.AtLeastOnce
          };
+         dupPub.UserProperties.Add(MqttPipelineHeaders.TimestampUtf8, tsUtf8);
+         dupPub.UserProperties.Add(MqttPipelineHeaders.RetainUtf8, MqttPipelineHeaders.RetainFalseUtf8);
          dupPub.UserProperties.Add("x-beskar-signature"u8, validSig);
          dupPub.UserProperties.Add("X-BESKAR-SIGNATURE"u8, validSig);
 
@@ -70,6 +84,8 @@ public sealed class MqttSecurityAndEdgeCaseTests
             Payload = new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes("""{"orderId":"A1","amount":9999}""")),
             QualityOfService = QualityOfServiceType.AtLeastOnce
          };
+         tamperedPub.UserProperties.Add(MqttPipelineHeaders.TimestampUtf8, tsUtf8);
+         tamperedPub.UserProperties.Add(MqttPipelineHeaders.RetainUtf8, MqttPipelineHeaders.RetainFalseUtf8);
          tamperedPub.UserProperties.Add("x-beskar-signature"u8, validSig);
 
          var tamperedRes = await client.PublishAsync(tamperedPub);
@@ -81,6 +97,8 @@ public sealed class MqttSecurityAndEdgeCaseTests
             Payload = new ReadOnlySequence<byte>(payload),
             QualityOfService = QualityOfServiceType.AtLeastOnce
          };
+         upperHeaderPub.UserProperties.Add(MqttPipelineHeaders.TimestampUtf8, tsUtf8);
+         upperHeaderPub.UserProperties.Add(MqttPipelineHeaders.RetainUtf8, MqttPipelineHeaders.RetainFalseUtf8);
          upperHeaderPub.UserProperties.Add("X-BESKAR-SIGNATURE"u8, validSig);
 
          var upperRes = await client.PublishAsync(upperHeaderPub);

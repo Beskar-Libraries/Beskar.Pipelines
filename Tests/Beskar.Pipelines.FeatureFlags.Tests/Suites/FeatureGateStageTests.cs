@@ -244,13 +244,18 @@ public sealed class FeatureGateStageTests
 
       await using var provider = services.BuildServiceProvider();
       var store = provider.GetRequiredService<IMutableFlagStore>();
+      await store.SetAsync(FlagDefinition.CreateBoolean("kill.retry", enabled: false));
       await store.SetAsync(FlagDefinition.CreateBoolean("dark.feature", enabled: false));
 
       await using var scope = provider.CreateAsyncScope();
       var dispatcher = scope.ServiceProvider.GetRequiredService<IPipelineDispatcher>();
-      var blocked = await dispatcher.SendAsync(new DarkLaunchQuery(), new InMemoryTransportContext());
+      var unavailable = await dispatcher.SendAsync(new KillSwitchRetryCommand(), new InMemoryTransportContext());
+      var darkLaunch = await dispatcher.SendAsync(new DarkLaunchQuery(), new InMemoryTransportContext());
 
-      await Assert.That(blocked.IsFailure).IsTrue();
-      await Assert.That(blocked.Error.RetryAfterSeconds).IsEqualTo(75);
+      await Assert.That(unavailable.IsFailure).IsTrue();
+      await Assert.That(unavailable.Error.RetryAfterSeconds).IsEqualTo(75);
+      await Assert.That(darkLaunch.IsFailure).IsTrue();
+      await Assert.That(darkLaunch.Error.Kind).IsEqualTo(PipelineErrorKind.NotFound);
+      await Assert.That(darkLaunch.Error.RetryAfterSeconds).IsNull();
    }
 }

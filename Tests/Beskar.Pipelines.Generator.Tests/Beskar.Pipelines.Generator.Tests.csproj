@@ -16,7 +16,9 @@
    </ItemGroup>
 
    <ItemGroup>
+      <PackageReference Include="Beskar.FeatureFlags" />
       <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+      <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
       <PackageReference Include="TUnit" />
    </ItemGroup>
 
