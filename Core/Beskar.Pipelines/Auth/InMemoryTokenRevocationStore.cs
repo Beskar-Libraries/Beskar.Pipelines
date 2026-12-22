@@ -11,25 +11,30 @@ public sealed class InMemoryTokenRevocationStore : ITokenRevocationStore
    private static readonly long MaxDateTimeOffsetUnixSeconds = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
 
    private readonly ConcurrentDictionary<string, long> _revoked = new(StringComparer.Ordinal);
+   private readonly Lock _pruneLock = new();
    private readonly TimeProvider _timeProvider;
 
    private readonly int _pruneThreshold;
    private readonly int _maxEntries;
+   private readonly bool _failClosedOnActiveEviction;
 
    private int _opsSincePrune;
    private int _pruning;
    private int _hasEntries;
    private long _evictedActiveCount;
+   private long _activeEvictionWatermarkUnix;
 
    /// <summary>Initializes a new <see cref="InMemoryTokenRevocationStore"/>.</summary>
    public InMemoryTokenRevocationStore(
       TimeProvider? timeProvider = null,
       int pruneThreshold = 1024,
-      int maxEntries = 100_000)
+      int maxEntries = 100_000,
+      bool failClosedOnActiveEviction = true)
    {
       _timeProvider = timeProvider ?? TimeProvider.System;
       _pruneThreshold = Math.Max(64, pruneThreshold);
       _maxEntries = Math.Max(64, maxEntries);
+      _failClosedOnActiveEviction = failClosedOnActiveEviction;
    }
 
    /// <summary>Current approximate number of tracked revoked token identifiers.</summary>
@@ -40,6 +45,19 @@ public sealed class InMemoryTokenRevocationStore : ITokenRevocationStore
 
    /// <summary>Total active, non-expired revocations evicted due to reaching <see cref="MaxEntries"/>.</summary>
    public long EvictedActiveCount => Volatile.Read(ref _evictedActiveCount);
+
+   /// <summary>Whether <see cref="IsRevoked"/> fails closed until any actively evicted revocation expires.</summary>
+   public bool FailClosedOnActiveEviction => _failClosedOnActiveEviction;
+
+   /// <summary>UTC timestamp until which active-eviction fail-closed protection remains engaged, or <see langword="null"/> when inactive.</summary>
+   public DateTimeOffset? ActiveEvictionWatermarkUtc
+   {
+      get
+      {
+         var watermark = Volatile.Read(ref _activeEvictionWatermarkUnix);
+         return watermark > 0 ? DateTimeOffset.FromUnixTimeSeconds(watermark) : null;
+      }
+   }
 
    /// <inheritdoc />
    public void Revoke(string tokenId, DateTimeOffset expiresAtUtc)
@@ -87,7 +105,29 @@ public sealed class InMemoryTokenRevocationStore : ITokenRevocationStore
    /// <inheritdoc />
    public bool IsRevoked(string tokenId)
    {
-      if (string.IsNullOrEmpty(tokenId) || Volatile.Read(ref _hasEntries) == 0)
+      if (string.IsNullOrEmpty(tokenId))
+      {
+         return false;
+      }
+
+      if (_failClosedOnActiveEviction)
+      {
+         var watermark = Volatile.Read(ref _activeEvictionWatermarkUnix);
+
+         if (watermark > 0)
+         {
+            var nowUnixForWatermark = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
+
+            if (nowUnixForWatermark < watermark)
+            {
+               return true;
+            }
+
+            Interlocked.CompareExchange(ref _activeEvictionWatermarkUnix, 0, watermark);
+         }
+      }
+
+      if (Volatile.Read(ref _hasEntries) == 0)
       {
          return false;
       }
@@ -139,13 +179,13 @@ public sealed class InMemoryTokenRevocationStore : ITokenRevocationStore
 
    private void PruneOrEvict(long nowUnix)
    {
-      if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
+      lock (_pruneLock)
       {
-         return;
-      }
+         if (_revoked.Count < _maxEntries)
+         {
+            return;
+         }
 
-      try
-      {
          PruneExpiredCore(nowUnix);
 
          if (_revoked.Count < _maxEntries)
@@ -174,13 +214,28 @@ public sealed class InMemoryTokenRevocationStore : ITokenRevocationStore
                if (snapshot[i].Value > nowUnix)
                {
                   Interlocked.Increment(ref _evictedActiveCount);
+                  AdvanceWatermark(snapshot[i].Value);
                }
             }
          }
       }
-      finally
+   }
+
+   private void AdvanceWatermark(long evictedExpiresAtUnix)
+   {
+      while (true)
       {
-         Volatile.Write(ref _pruning, 0);
+         var current = Volatile.Read(ref _activeEvictionWatermarkUnix);
+
+         if (evictedExpiresAtUnix <= current)
+         {
+            return;
+         }
+
+         if (Interlocked.CompareExchange(ref _activeEvictionWatermarkUnix, evictedExpiresAtUnix, current) == current)
+         {
+            return;
+         }
       }
    }
 

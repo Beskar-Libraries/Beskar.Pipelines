@@ -10,9 +10,9 @@ namespace Beskar.Pipelines.Caching;
 public sealed class InMemoryResponseCache : IResponseCache
 {
    private readonly ConcurrentDictionary<string, ResponseCacheEntry> _entries = new(StringComparer.Ordinal);
+   private readonly Lock _pruneLock = new();
    private readonly TimeProvider _timeProvider;
    private readonly int _maxEntries;
-   private int _pruning;
 
    /// <summary>Initializes a new <see cref="InMemoryResponseCache"/>.</summary>
    public InMemoryResponseCache(TimeProvider? timeProvider = null, int maxEntries = 20_000)
@@ -82,13 +82,13 @@ public sealed class InMemoryResponseCache : IResponseCache
 
    private void PruneOrEvict(long nowTicks)
    {
-      if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
+      lock (_pruneLock)
       {
-         return;
-      }
+         if (_entries.Count < _maxEntries)
+         {
+            return;
+         }
 
-      try
-      {
          foreach (var pair in _entries)
          {
             if (pair.Value.ExpiresAtUtcTicks <= nowTicks)
@@ -117,10 +117,6 @@ public sealed class InMemoryResponseCache : IResponseCache
                }
             }
          }
-      }
-      finally
-      {
-         Volatile.Write(ref _pruning, 0);
       }
    }
 }

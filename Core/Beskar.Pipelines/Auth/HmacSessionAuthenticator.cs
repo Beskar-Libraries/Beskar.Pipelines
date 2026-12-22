@@ -21,6 +21,9 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
    private const long MaxUnixSeconds = 253402300799L;
    private const string TokenVersionV2 = "v2";
 
+   private static readonly int MaxTokenCharLength =
+      Base64Url.GetEncodedLength(MaxPayloadUtf8Bytes) + 1 + Base64Url.GetEncodedLength(MacLength);
+
    private readonly byte[] _primaryKey;
    private readonly byte[][] _verificationKeys;
    private readonly TimeProvider _timeProvider;
@@ -31,7 +34,7 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
    private readonly string _escapedIssuer;
    private readonly string _expectedAudience;
    private readonly string _escapedAudience;
-   private readonly long? _minIssuedAtUnix;
+   private readonly DateTimeOffset? _minIssuedAtUtc;
 
    private int _keyState;
    private int _disposed;
@@ -41,20 +44,29 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       HmacAuthOptions options,
       TimeProvider? timeProvider = null,
       ITokenRevocationStore? revocationStore = null)
-      : this(options, HmacKeyMaterial.ExtractAndValidate(options), timeProvider, revocationStore)
+      : this(options, HmacKeyMaterial.ExtractAndValidate(options), cloneKeyMaterial: false, timeProvider, revocationStore)
    {
    }
 
    internal HmacSessionAuthenticator(
       HmacAuthOptions options,
       HmacKeyMaterial keyMaterial,
+      bool cloneKeyMaterial,
       TimeProvider? timeProvider = null,
       ITokenRevocationStore? revocationStore = null)
    {
       ArgumentNullException.ThrowIfNull(options);
       ArgumentNullException.ThrowIfNull(keyMaterial);
 
-      keyMaterial.TakeKeys(out _primaryKey, out _verificationKeys);
+      if (cloneKeyMaterial)
+      {
+         keyMaterial.CloneKeys(out _primaryKey, out _verificationKeys);
+      }
+      else
+      {
+         keyMaterial.TakeKeys(out _primaryKey, out _verificationKeys);
+      }
+
       _timeProvider = timeProvider ?? TimeProvider.System;
       _revocationStore = revocationStore;
       _tokenCache = options.EnableVerifiedTokenCache
@@ -64,7 +76,7 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
       _escapedIssuer = EscapeField(_expectedIssuer);
       _expectedAudience = string.IsNullOrWhiteSpace(options.Audience) ? string.Empty : options.Audience.Trim();
       _escapedAudience = EscapeField(_expectedAudience);
-      _minIssuedAtUnix = options.MinIssuedAtUtc?.ToUnixTimeSeconds();
+      _minIssuedAtUtc = options.MinIssuedAtUtc;
    }
 
    /// <inheritdoc />
@@ -72,6 +84,11 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
    {
       ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
       ArgumentNullException.ThrowIfNull(principal);
+
+      if (string.IsNullOrWhiteSpace(principal.UserId))
+      {
+         throw new ArgumentException("Cannot issue a token for an anonymous principal or blank UserId.", nameof(principal));
+      }
 
       var issuedAtUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
       var expiresUnix = principal.ExpiresAtUtc.ToUnixTimeSeconds();
@@ -157,7 +174,7 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
 
       token = token.Trim();
 
-      if (token.IsEmpty)
+      if (token.IsEmpty || token.Length > MaxTokenCharLength)
       {
          return false;
       }
@@ -311,7 +328,7 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
          return false;
       }
 
-      if (_minIssuedAtUnix is { } minIat && iatUnix < minIat)
+      if (_minIssuedAtUtc is { } minIat && DateTimeOffset.FromUnixTimeSeconds(iatUnix) < minIat)
       {
          return false;
       }
@@ -334,7 +351,12 @@ public sealed class HmacSessionAuthenticator : ITokenAuthenticator, IDisposable
 
       var tokenId = UnescapeSpan(tokenIdSpan);
 
-      if (_revocationStore is not null && !string.IsNullOrEmpty(tokenId) && _revocationStore.IsRevoked(tokenId))
+      if (string.IsNullOrWhiteSpace(tokenId))
+      {
+         return false;
+      }
+
+      if (_revocationStore is not null && _revocationStore.IsRevoked(tokenId))
       {
          return false;
       }
