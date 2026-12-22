@@ -6,6 +6,7 @@ using Beskar.Pipelines.Contracts.Models;
 using Beskar.Pipelines.Localization;
 using Beskar.Pipelines.Observability;
 using Beskar.Pipelines.Stages;
+using Beskar.Pipelines.Transports;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Beskar.Pipelines.Dispatch;
@@ -15,6 +16,9 @@ namespace Beskar.Pipelines.Dispatch;
 /// </summary>
 public static class PipelineContextHelper
 {
+   /// <summary>Context item key set to <see langword="true"/> when <see cref="IdempotencyStage{TRequest, TResponse}"/> replays a cached response.</summary>
+   public const string IdempotencyReplayedItemKey = "beskar.pipelines.idempotency.replayed";
+
    private const int MaxCorrelationIdLength = 128;
    private const string BearerPrefix = "Bearer ";
 
@@ -118,7 +122,18 @@ public static class PipelineContextHelper
 
       foreach (var observer in observers)
       {
-         await observer.OnAuthorizationFailedAsync<TRequest>(requestName, error, context, ct).ConfigureAwait(false);
+         try
+         {
+            await observer.OnAuthorizationFailedAsync<TRequest>(requestName, error, context, ct).ConfigureAwait(false);
+         }
+         catch (OperationCanceledException) when (ct.IsCancellationRequested)
+         {
+            throw;
+         }
+         catch
+         {
+            // ignored
+         }
       }
    }
 
@@ -168,16 +183,40 @@ public static class PipelineContextHelper
             return false;
          }
 
-         if (fromCookie
-            && options.EnforceCookieCsrfProtection
-            && context.Transport.TryGetFeature<IHttpRequestMetadata>(out var httpMeta)
-            && IsUnsafeHttpMethod(httpMeta.HttpMethod)
-            && !IsAllowedCookieWriteOrigin(context.Transport, httpMeta, options))
+         var shouldCheckExpiry = authenticator is not HmacSessionAuthenticator || timeProvider is not null;
+         var isExpired = shouldCheckExpiry && authenticated.ExpiresAtUtc <= (timeProvider ?? TimeProvider.System).GetUtcNow();
+
+         if (!authenticated.IsAuthenticated
+            || isExpired
+            || (revocationStore is not null && !string.IsNullOrEmpty(authenticated.TokenId) && revocationStore.IsRevoked(authenticated.TokenId)))
          {
             metrics?.RecordAuthFailure();
-            var msg = localizer.GetString(context.Language, "auth.csrf_rejected");
-            error = PipelineError.Forbidden("auth.csrf_rejected", msg);
+            var msg = localizer.GetString(context.Language, "auth.invalid_token");
+            error = PipelineError.Unauthorized("auth.invalid_token", msg);
             return false;
+         }
+
+         if (fromCookie && options.EnforceCookieCsrfProtection)
+         {
+            if (context.Transport.TryGetFeature<IHttpRequestMetadata>(out var httpMeta))
+            {
+               if (IsUnsafeHttpMethod(httpMeta.HttpMethod)
+                  && !IsAllowedCookieWriteOrigin(context.Transport, httpMeta, options))
+               {
+                  metrics?.RecordAuthFailure();
+                  var msg = localizer.GetString(context.Language, "auth.csrf_rejected");
+                  error = PipelineError.Forbidden("auth.csrf_rejected", msg);
+                  return false;
+               }
+            }
+            else if (ShouldEnforceCsrfWithoutHttpMetadata(context.Transport, options)
+               && !IsAllowedCookieWriteOrigin(context.Transport, httpMeta: null, options))
+            {
+               metrics?.RecordAuthFailure();
+               var msg = localizer.GetString(context.Language, "auth.csrf_rejected");
+               error = PipelineError.Forbidden("auth.csrf_rejected", msg);
+               return false;
+            }
          }
 
          principal = authenticated;
@@ -261,9 +300,21 @@ public static class PipelineContextHelper
          && !string.Equals(method, "TRACE", StringComparison.OrdinalIgnoreCase);
    }
 
+   private static bool ShouldEnforceCsrfWithoutHttpMetadata(ITransportContext transport, HmacAuthOptions options)
+   {
+      if ((transport.TryGetMetadata("Origin", out var rawOrigin) && !string.IsNullOrWhiteSpace(rawOrigin))
+         || (transport.TryGetMetadata("Sec-Fetch-Site", out var rawFetchSite) && !string.IsNullOrWhiteSpace(rawFetchSite))
+         || (transport.TryGetMetadata("Referer", out var rawReferer) && !string.IsNullOrWhiteSpace(rawReferer)))
+      {
+         return true;
+      }
+
+      return options.RequireBrowserOriginHeadersForCookieWrites && transport is RawHttpTransportContext;
+   }
+
    private static bool IsAllowedCookieWriteOrigin(
       ITransportContext transport,
-      IHttpRequestMetadata httpMeta,
+      IHttpRequestMetadata? httpMeta,
       HmacAuthOptions options)
    {
       var hasFetchSite = transport.TryGetMetadata("Sec-Fetch-Site", out var rawFetchSite)
@@ -305,28 +356,107 @@ public static class PipelineContextHelper
          return true;
       }
 
+      if (transport.TryGetMetadata("Referer", out var rawReferer) && !string.IsNullOrWhiteSpace(rawReferer))
+      {
+         if (!TryExtractRefererOrigin(rawReferer.Trim(), out var refererOrigin))
+         {
+            return false;
+         }
+
+         var refSpan = refererOrigin.AsSpan();
+         return IsMatchingOwnOrigin(refSpan, httpMeta)
+            || IsExplicitlyAllowedOrigin(refSpan, options.AllowedCookieOrigins);
+      }
+
       return !options.RequireBrowserOriginHeadersForCookieWrites;
    }
 
-   private static bool IsMatchingOwnOrigin(ReadOnlySpan<char> origin, IHttpRequestMetadata httpMeta)
+   private static bool TryExtractRefererOrigin(string referer, out string origin)
    {
-      if (string.IsNullOrWhiteSpace(httpMeta.Scheme) || string.IsNullOrWhiteSpace(httpMeta.Host))
+      if (Uri.TryCreate(referer, UriKind.Absolute, out var uri)
+         && (string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase))
+         && !string.IsNullOrEmpty(uri.IdnHost))
+      {
+         origin = uri.IsDefaultPort
+            ? string.Concat(uri.Scheme, "://", uri.IdnHost)
+            : string.Create(CultureInfo.InvariantCulture, $"{uri.Scheme}://{uri.IdnHost}:{uri.Port}");
+         return true;
+      }
+
+      origin = string.Empty;
+      return false;
+   }
+
+   private static bool IsMatchingOwnOrigin(ReadOnlySpan<char> origin, IHttpRequestMetadata? httpMeta)
+   {
+      if (httpMeta is null || string.IsNullOrWhiteSpace(httpMeta.Scheme) || string.IsNullOrWhiteSpace(httpMeta.Host))
       {
          return false;
       }
 
-      var scheme = httpMeta.Scheme.AsSpan();
-      var host = httpMeta.Host.AsSpan();
-      var expectedLength = scheme.Length + 3 + host.Length;
+      var scheme = httpMeta.Scheme.AsSpan().Trim();
+      var host = StripDefaultPort(httpMeta.Host.AsSpan().Trim(), scheme);
+      var normalizedOrigin = origin.TrimEnd('/');
+      var schemeSep = normalizedOrigin.IndexOf("://", StringComparison.Ordinal);
 
-      if (origin.Length != expectedLength)
+      if (schemeSep <= 0)
       {
          return false;
       }
 
-      return origin[..scheme.Length].Equals(scheme, StringComparison.OrdinalIgnoreCase)
-         && origin.Slice(scheme.Length, 3).Equals("://", StringComparison.Ordinal)
-         && origin[(scheme.Length + 3)..].Equals(host, StringComparison.OrdinalIgnoreCase);
+      var originScheme = normalizedOrigin[..schemeSep];
+
+      if (!originScheme.Equals(scheme, StringComparison.OrdinalIgnoreCase))
+      {
+         return false;
+      }
+
+      var originHost = StripDefaultPort(normalizedOrigin[(schemeSep + 3)..], originScheme);
+
+      if (originHost.Equals(host, StringComparison.OrdinalIgnoreCase))
+      {
+         return true;
+      }
+
+      if (ContainsNonAscii(host) && Uri.TryCreate(string.Concat(scheme, "://", host), UriKind.Absolute, out var hostUri))
+      {
+         var asciiHost = hostUri.IsDefaultPort
+            ? hostUri.IdnHost
+            : string.Create(CultureInfo.InvariantCulture, $"{hostUri.IdnHost}:{hostUri.Port}");
+
+         return originHost.Equals(asciiHost.AsSpan(), StringComparison.OrdinalIgnoreCase);
+      }
+
+      return false;
+   }
+
+   private static ReadOnlySpan<char> StripDefaultPort(ReadOnlySpan<char> host, ReadOnlySpan<char> scheme)
+   {
+      if (scheme.Equals("https", StringComparison.OrdinalIgnoreCase) && host.EndsWith(":443", StringComparison.Ordinal))
+      {
+         return host[..^4];
+      }
+
+      if (scheme.Equals("http", StringComparison.OrdinalIgnoreCase) && host.EndsWith(":80", StringComparison.Ordinal))
+      {
+         return host[..^3];
+      }
+
+      return host;
+   }
+
+   private static bool ContainsNonAscii(ReadOnlySpan<char> value)
+   {
+      for (var i = 0; i < value.Length; i++)
+      {
+         if (value[i] > '\x7F')
+         {
+            return true;
+         }
+      }
+
+      return false;
    }
 
    private static bool IsExplicitlyAllowedOrigin(ReadOnlySpan<char> origin, string[]? allowedOrigins)
@@ -409,7 +539,8 @@ public static class PipelineContextHelper
          }
       });
 
-   private static bool TryNormalizeCorrelationId(string? value, out string normalized)
+   /// <summary>Validates and trims a correlation identifier to printable ASCII (1-128 chars).</summary>
+   public static bool TryNormalizeCorrelationId(string? value, out string normalized)
    {
       if (string.IsNullOrEmpty(value))
       {

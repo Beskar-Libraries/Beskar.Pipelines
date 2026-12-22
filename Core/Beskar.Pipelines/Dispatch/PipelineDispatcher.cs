@@ -46,9 +46,12 @@ public sealed class PipelineDispatcher : IPipelineDispatcher
       PipelineContext context,
       CancellationToken ct = default)
       where TEvent : IEvent
-      => Services
-         .GetRequiredService<PipelineEventDispatch<TEvent>>()
-         .PublishAsync(domainEvent, context, Services, EventBridge, ct);
+   {
+      var dispatch = Services.GetService<PipelineEventDispatch<TEvent>>();
+      return dispatch is not null
+         ? dispatch.PublishAsync(domainEvent, context, Services, EventBridge, ct)
+         : ValueTask.CompletedTask;
+   }
 
    /// <inheritdoc />
    public ValueTask PublishParallelAsync<TEvent>(
@@ -56,7 +59,10 @@ public sealed class PipelineDispatcher : IPipelineDispatcher
       PipelineContext context,
       CancellationToken ct = default)
       where TEvent : IEvent
-      => Services
-         .GetRequiredService<PipelineEventDispatch<TEvent>>()
-         .PublishParallelAsync(domainEvent, context, Services, EventBridge, ct);
+   {
+      var dispatch = Services.GetService<PipelineEventDispatch<TEvent>>();
+      return dispatch is not null
+         ? dispatch.PublishParallelAsync(domainEvent, context, Services, EventBridge, ct)
+         : ValueTask.CompletedTask;
+   }
 }

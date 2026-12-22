@@ -32,6 +32,7 @@ public static class PipelineBuilderExtensions
             new HmacSessionAuthenticator(
                sanitizedOptions,
                keyMaterial,
+               cloneKeyMaterial: true,
                sp.GetRequiredService<TimeProvider>(),
                sp.GetService<ITokenRevocationStore>())));
 

@@ -25,10 +25,32 @@ public static class PipelineServiceCollectionExtensions
       {
          ArgumentNullException.ThrowIfNull(services);
 
-         var options = new PipelineOptions();
-         configure?.Invoke(options);
+         PipelineOptions? existingOptions = null;
 
-         services.TryAddSingleton(options);
+         for (var i = 0; i < services.Count; i++)
+         {
+            if (services[i].ServiceType == typeof(PipelineOptions)
+               && services[i].ImplementationInstance is PipelineOptions registeredOptions)
+            {
+               existingOptions = registeredOptions;
+               break;
+            }
+         }
+
+         PipelineOptions options;
+
+         if (existingOptions is not null)
+         {
+            options = existingOptions;
+            configure?.Invoke(options);
+         }
+         else
+         {
+            options = new PipelineOptions();
+            configure?.Invoke(options);
+            services.TryAddSingleton(options);
+         }
+
          services.TryAddSingleton(TimeProvider.System);
          services.TryAddSingleton(new LanguageOptions());
          services.TryAddSingleton(new HmacAuthOptions());
@@ -36,6 +58,10 @@ public static class PipelineServiceCollectionExtensions
          if (options.EnableMetrics)
          {
             services.TryAddSingleton<PipelineMetrics>();
+         }
+         else
+         {
+            services.RemoveAll<PipelineMetrics>();
          }
 
          services.TryAddSingleton<IPipelineLocalizer>(static sp =>
@@ -76,8 +102,6 @@ public static class PipelineServiceCollectionExtensions
          services.TryAddSingleton(typeof(RateLimitStage<,>));
          services.TryAddSingleton(typeof(ResponseCacheStage<,>));
          services.TryAddSingleton(typeof(IdempotencyStage<,>));
-
-         services.TryAddSingleton(typeof(PipelineEventDispatch<>));
 
          services.TryAddSingleton<PipelineContextPool>(static sp => new PipelineContextPool(
             sp.GetRequiredService<TimeProvider>(),
