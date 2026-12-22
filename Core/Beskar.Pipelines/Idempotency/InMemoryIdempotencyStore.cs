@@ -11,10 +11,10 @@ namespace Beskar.Pipelines.Idempotency;
 public sealed class InMemoryIdempotencyStore : IIdempotencyStore
 {
    private readonly ConcurrentDictionary<string, IdempotencyEntry> _entries = new(StringComparer.Ordinal);
+   private readonly Lock _pruneLock = new();
    private readonly TimeProvider _timeProvider;
    private readonly int _maxEntries;
    private long _nextLeaseToken;
-   private int _pruning;
 
    /// <summary>Initializes a new <see cref="InMemoryIdempotencyStore"/>.</summary>
    public InMemoryIdempotencyStore(TimeProvider? timeProvider = null, int maxEntries = 50_000)
@@ -41,12 +41,12 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStore
       out long leaseToken,
       [MaybeNull] out TResponse cachedResponse)
    {
-      var nowUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
-      var expUnix = nowUnix + Math.Max(1L, (long)ttl.TotalSeconds);
+      var nowTicks = _timeProvider.GetUtcNow().UtcTicks;
+      var expTicks = ComputeExpiryTicks(nowTicks, ttl);
 
       if (_entries.Count >= _maxEntries && !_entries.ContainsKey(key))
       {
-         PruneOrEvict(nowUnix);
+         PruneOrEvict(nowTicks);
       }
 
       while (true)
@@ -55,8 +55,14 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStore
          {
             lock (existing)
             {
-               if (existing.ExpiresAtUnixSeconds <= nowUnix)
+               if (existing.IsRemoved)
                {
+                  continue;
+               }
+
+               if (existing.ExpiresAtUtcTicks <= nowTicks)
+               {
+                  existing.IsRemoved = true;
                   _entries.TryRemove(new KeyValuePair<string, IdempotencyEntry>(key, existing));
                   continue;
                }
@@ -91,6 +97,7 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStore
                   return IdempotencyAcquireResult.Replayed;
                }
 
+               existing.IsRemoved = true;
                _entries.TryRemove(new KeyValuePair<string, IdempotencyEntry>(key, existing));
                continue;
             }
@@ -102,7 +109,7 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStore
             LeaseToken = token,
             RequestFingerprint = requestFingerprint,
             IsCompleted = false,
-            ExpiresAtUnixSeconds = expUnix
+            ExpiresAtUtcTicks = expTicks
          };
 
          if (_entries.TryAdd(key, fresh))
@@ -117,32 +124,44 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStore
    /// <inheritdoc />
    public void Complete<TResponse>(string key, TResponse response, TimeSpan ttl)
    {
-      var nowUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
-      var expUnix = nowUnix + Math.Max(1L, (long)ttl.TotalSeconds);
+      var nowTicks = _timeProvider.GetUtcNow().UtcTicks;
+      var expTicks = ComputeExpiryTicks(nowTicks, ttl);
 
-      if (_entries.TryGetValue(key, out var existing))
+      while (true)
       {
-         lock (existing)
+         if (_entries.TryGetValue(key, out var existing))
          {
-            existing.CachedResponse = response;
-            existing.ExpiresAtUnixSeconds = expUnix;
-            existing.IsCompleted = true;
+            lock (existing)
+            {
+               if (existing.IsRemoved)
+               {
+                  continue;
+               }
+
+               existing.CachedResponse = response;
+               existing.ExpiresAtUtcTicks = expTicks;
+               existing.IsCompleted = true;
+               return;
+            }
          }
-      }
-      else
-      {
+
          if (_entries.Count >= _maxEntries)
          {
-            PruneOrEvict(nowUnix);
+            PruneOrEvict(nowTicks);
          }
 
-         _entries[key] = new IdempotencyEntry
+         var fresh = new IdempotencyEntry
          {
             LeaseToken = Interlocked.Increment(ref _nextLeaseToken),
             IsCompleted = true,
-            ExpiresAtUnixSeconds = expUnix,
+            ExpiresAtUtcTicks = expTicks,
             CachedResponse = response
          };
+
+         if (_entries.TryAdd(key, fresh))
+         {
+            return;
+         }
       }
    }
 
@@ -154,18 +173,18 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStore
          return;
       }
 
-      var nowUnix = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
-      var expUnix = nowUnix + Math.Max(1L, (long)ttl.TotalSeconds);
+      var nowTicks = _timeProvider.GetUtcNow().UtcTicks;
+      var expTicks = ComputeExpiryTicks(nowTicks, ttl);
 
       lock (existing)
       {
-         if (existing.LeaseToken != leaseToken)
+         if (existing.IsRemoved || existing.LeaseToken != leaseToken)
          {
             return;
          }
 
          existing.CachedResponse = response;
-         existing.ExpiresAtUnixSeconds = expUnix;
+         existing.ExpiresAtUtcTicks = expTicks;
          existing.IsCompleted = true;
       }
    }
@@ -177,8 +196,9 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStore
       {
          lock (existing)
          {
-            if (!existing.IsCompleted)
+            if (!existing.IsRemoved && !existing.IsCompleted)
             {
+               existing.IsRemoved = true;
                _entries.TryRemove(new KeyValuePair<string, IdempotencyEntry>(key, existing));
             }
          }
@@ -192,69 +212,87 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStore
       {
          lock (existing)
          {
-            if (!existing.IsCompleted && existing.LeaseToken == leaseToken)
+            if (!existing.IsRemoved && !existing.IsCompleted && existing.LeaseToken == leaseToken)
             {
+               existing.IsRemoved = true;
                _entries.TryRemove(new KeyValuePair<string, IdempotencyEntry>(key, existing));
             }
          }
       }
    }
 
-   private void PruneOrEvict(long nowUnix)
+   private static long ComputeExpiryTicks(long nowTicks, TimeSpan ttl)
    {
-      if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
+      var clampedTicks = Math.Max(TimeSpan.TicksPerSecond, ttl.Ticks);
+      return nowTicks > DateTimeOffset.MaxValue.UtcTicks - clampedTicks
+         ? DateTimeOffset.MaxValue.UtcTicks
+         : nowTicks + clampedTicks;
+   }
+
+   private void PruneOrEvict(long nowTicks)
+   {
+      lock (_pruneLock)
       {
-         return;
-      }
-
-      try
-      {
-         foreach (var pair in _entries)
-         {
-            var expired = false;
-
-            lock (pair.Value)
-            {
-               expired = pair.Value.ExpiresAtUnixSeconds <= nowUnix;
-            }
-
-            if (expired)
-            {
-               _entries.TryRemove(pair);
-            }
-         }
-
          if (_entries.Count < _maxEntries)
          {
             return;
          }
 
-         var targetEvictions = Math.Max(1, _maxEntries / 8);
-         var evicted = 0;
+         List<(KeyValuePair<string, IdempotencyEntry> Pair, long ExpiresAtTicks)>? completedCandidates = null;
 
          foreach (var pair in _entries)
          {
-            var canEvict = false;
-
             lock (pair.Value)
             {
-               canEvict = pair.Value.IsCompleted;
-            }
-
-            if (canEvict && _entries.TryRemove(pair))
-            {
-               evicted++;
-
-               if (evicted >= targetEvictions)
+               if (pair.Value.IsRemoved)
                {
-                  break;
+                  continue;
+               }
+
+               if (pair.Value.ExpiresAtUtcTicks <= nowTicks)
+               {
+                  pair.Value.IsRemoved = true;
+                  _entries.TryRemove(pair);
+                  continue;
+               }
+
+               if (pair.Value.IsCompleted)
+               {
+                  completedCandidates ??= [];
+                  completedCandidates.Add((pair, pair.Value.ExpiresAtUtcTicks));
                }
             }
          }
-      }
-      finally
-      {
-         Volatile.Write(ref _pruning, 0);
+
+         if (_entries.Count < _maxEntries || completedCandidates is null || completedCandidates.Count == 0)
+         {
+            return;
+         }
+
+         completedCandidates.Sort(static (a, b) => a.ExpiresAtTicks.CompareTo(b.ExpiresAtTicks));
+
+         var targetEvictions = Math.Max(1, _maxEntries / 8);
+         var evicted = 0;
+
+         for (var i = 0; i < completedCandidates.Count && evicted < targetEvictions; i++)
+         {
+            var pair = completedCandidates[i].Pair;
+
+            lock (pair.Value)
+            {
+               if (pair.Value.IsRemoved || !pair.Value.IsCompleted)
+               {
+                  continue;
+               }
+
+               pair.Value.IsRemoved = true;
+
+               if (_entries.TryRemove(pair))
+               {
+                  evicted++;
+               }
+            }
+         }
       }
    }
 }

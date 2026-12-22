@@ -8,7 +8,9 @@ internal sealed class IdempotencyEntry
 
    public bool IsCompleted { get; set; }
 
-   public long ExpiresAtUnixSeconds { get; set; }
+   public bool IsRemoved { get; set; }
+
+   public long ExpiresAtUtcTicks { get; set; }
 
    public object? CachedResponse { get; set; }
 }
