@@ -4,32 +4,37 @@ internal sealed class FixedWindowBucket
 {
    private readonly Lock _lock = new();
 
-   private long _windowStartSeconds = long.MinValue;
-   private int _windowSeconds;
+   private long _windowStartTicks = long.MinValue;
+   private long _windowTicks;
    private int _permits;
    private int _count;
    private bool _removed;
 
-   public bool TryMarkRemovedIfExpired(long nowSeconds)
+   public bool TryMarkRemovedIfExpired(long nowTicks, out long expiresAtTicks)
    {
       lock (_lock)
       {
-         if (_removed || _windowStartSeconds == long.MinValue)
+         if (_removed || _windowStartTicks == long.MinValue)
          {
+            expiresAtTicks = long.MaxValue;
             return false;
          }
 
-         if ((nowSeconds - _windowStartSeconds) >= _windowSeconds || nowSeconds < _windowStartSeconds)
+         if (nowTicks < _windowStartTicks || (nowTicks - _windowStartTicks) >= _windowTicks)
          {
             _removed = true;
+            expiresAtTicks = 0;
             return true;
          }
 
+         expiresAtTicks = _windowStartTicks > DateTimeOffset.MaxValue.UtcTicks - _windowTicks
+            ? DateTimeOffset.MaxValue.UtcTicks
+            : _windowStartTicks + _windowTicks;
          return false;
       }
    }
 
-   public bool TryMarkRemovedIfNotExhausted(long nowSeconds)
+   public bool TryMarkRemovedIfNotExhausted(long nowTicks)
    {
       lock (_lock)
       {
@@ -38,9 +43,9 @@ internal sealed class FixedWindowBucket
             return false;
          }
 
-         var isExhausted = _windowStartSeconds != long.MinValue
-            && nowSeconds >= _windowStartSeconds
-            && (nowSeconds - _windowStartSeconds) < _windowSeconds
+         var isExhausted = _windowStartTicks != long.MinValue
+            && nowTicks >= _windowStartTicks
+            && (nowTicks - _windowStartTicks) < _windowTicks
             && _count >= _permits;
 
          if (isExhausted)
@@ -53,14 +58,30 @@ internal sealed class FixedWindowBucket
       }
    }
 
+   public bool TryForceMarkRemoved()
+   {
+      lock (_lock)
+      {
+         if (_removed)
+         {
+            return false;
+         }
+
+         _removed = true;
+         return true;
+      }
+   }
+
    public bool TryAcquire(
-      long nowSeconds,
+      long nowTicks,
       int permits,
       int windowSeconds,
       out bool wasRemoved,
       out int remaining,
       out int retryAfterSeconds)
    {
+      var windowTicks = (long)windowSeconds * TimeSpan.TicksPerSecond;
+
       lock (_lock)
       {
          if (_removed)
@@ -73,17 +94,17 @@ internal sealed class FixedWindowBucket
 
          wasRemoved = false;
 
-         if (_windowStartSeconds == long.MinValue
-            || nowSeconds < _windowStartSeconds
-            || (nowSeconds - _windowStartSeconds) >= windowSeconds)
+         if (_windowStartTicks == long.MinValue
+            || nowTicks < _windowStartTicks
+            || (nowTicks - _windowStartTicks) >= windowTicks)
          {
-            _windowStartSeconds = nowSeconds;
-            _windowSeconds = windowSeconds;
+            _windowStartTicks = nowTicks;
+            _windowTicks = windowTicks;
             _count = 0;
          }
          else
          {
-            _windowSeconds = windowSeconds;
+            _windowTicks = windowTicks;
          }
 
          _permits = permits;
@@ -97,8 +118,9 @@ internal sealed class FixedWindowBucket
          }
 
          remaining = 0;
-         var elapsed = nowSeconds - _windowStartSeconds;
-         var remainingSeconds = windowSeconds - elapsed;
+         var elapsedTicks = nowTicks - _windowStartTicks;
+         var remainingTicks = windowTicks - elapsedTicks;
+         var remainingSeconds = (remainingTicks + TimeSpan.TicksPerSecond - 1) / TimeSpan.TicksPerSecond;
          retryAfterSeconds = (int)Math.Clamp(remainingSeconds, 1L, windowSeconds);
          return false;
       }

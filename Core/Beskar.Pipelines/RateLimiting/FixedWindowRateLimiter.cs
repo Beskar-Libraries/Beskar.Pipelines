@@ -9,9 +9,12 @@ namespace Beskar.Pipelines.RateLimiting;
 public sealed class FixedWindowRateLimiter : IRateLimiter
 {
    private readonly ConcurrentDictionary<RateLimitKey, FixedWindowBucket> _buckets = new();
+   private readonly Lock _pruneLock = new();
    private readonly TimeProvider _timeProvider;
    private readonly int _maxTrackedKeys;
-   private int _pruning;
+
+   private long _nextAllowedScanTicks;
+   private string? _saturatedDominantBucket;
 
    /// <summary>Initializes a new <see cref="FixedWindowRateLimiter"/>.</summary>
    public FixedWindowRateLimiter(TimeProvider? timeProvider = null, int maxTrackedKeys = 100_000)
@@ -35,7 +38,7 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
       var clampedPermits = Math.Max(1, permits);
       var clampedWindow = Math.Max(1, windowSeconds);
       var key = new RateLimitKey(bucket, partitionKey);
-      var nowSeconds = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
+      var nowTicks = _timeProvider.GetUtcNow().UtcTicks;
 
       while (true)
       {
@@ -43,10 +46,7 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
          {
             if (_buckets.Count >= _maxTrackedKeys)
             {
-               var pruned = TryPruneOrEvict(nowSeconds);
-
-               if ((pruned && _buckets.Count >= _maxTrackedKeys)
-                  || _buckets.Count >= _maxTrackedKeys + Math.Max(8, _maxTrackedKeys / 8))
+               if (!TryMakeRoom(bucket, nowTicks))
                {
                   remaining = 0;
                   retryAfterSeconds = clampedWindow;
@@ -57,7 +57,7 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
             state = _buckets.GetOrAdd(key, static _ => new FixedWindowBucket());
          }
 
-         var acquired = state.TryAcquire(nowSeconds, clampedPermits, clampedWindow, out var wasRemoved, out remaining, out retryAfterSeconds);
+         var acquired = state.TryAcquire(nowTicks, clampedPermits, clampedWindow, out var wasRemoved, out remaining, out retryAfterSeconds);
 
          if (!wasRemoved)
          {
@@ -68,25 +68,57 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
       }
    }
 
-   private bool TryPruneOrEvict(long nowSeconds)
+   private bool TryMakeRoom(string incomingBucket, long nowTicks)
    {
-      if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
+      var nextScan = Volatile.Read(ref _nextAllowedScanTicks);
+
+      if (nowTicks < nextScan
+         && _buckets.Count >= _maxTrackedKeys
+         && string.Equals(Volatile.Read(ref _saturatedDominantBucket), incomingBucket, StringComparison.Ordinal))
       {
          return false;
       }
 
-      try
+      lock (_pruneLock)
       {
+         if (_buckets.Count < _maxTrackedKeys)
+         {
+            return true;
+         }
+
+         nextScan = Volatile.Read(ref _nextAllowedScanTicks);
+
+         if (nowTicks < nextScan
+            && string.Equals(_saturatedDominantBucket, incomingBucket, StringComparison.Ordinal))
+         {
+            return false;
+         }
+
+         var earliestExpiryTicks = long.MaxValue;
+         Dictionary<string, int>? bucketCounts = null;
+
          foreach (var pair in _buckets)
          {
-            if (pair.Value.TryMarkRemovedIfExpired(nowSeconds))
+            if (pair.Value.TryMarkRemovedIfExpired(nowTicks, out var expTicks))
             {
                _buckets.TryRemove(pair);
+            }
+            else
+            {
+               if (expTicks < earliestExpiryTicks)
+               {
+                  earliestExpiryTicks = expTicks;
+               }
+
+               bucketCounts ??= new Dictionary<string, int>(StringComparer.Ordinal);
+               bucketCounts[pair.Key.Bucket] = bucketCounts.GetValueOrDefault(pair.Key.Bucket) + 1;
             }
          }
 
          if (_buckets.Count < _maxTrackedKeys)
          {
+            Volatile.Write(ref _nextAllowedScanTicks, 0);
+            Volatile.Write(ref _saturatedDominantBucket, null);
             return true;
          }
 
@@ -95,7 +127,7 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
 
          foreach (var pair in _buckets)
          {
-            if (pair.Value.TryMarkRemovedIfNotExhausted(nowSeconds))
+            if (pair.Value.TryMarkRemovedIfNotExhausted(nowTicks))
             {
                if (_buckets.TryRemove(pair))
                {
@@ -109,11 +141,65 @@ public sealed class FixedWindowRateLimiter : IRateLimiter
             }
          }
 
-         return true;
-      }
-      finally
-      {
-         Volatile.Write(ref _pruning, 0);
+         if (_buckets.Count < _maxTrackedKeys)
+         {
+            Volatile.Write(ref _nextAllowedScanTicks, 0);
+            Volatile.Write(ref _saturatedDominantBucket, null);
+            return true;
+         }
+
+         string? dominantBucket = null;
+         var dominantCount = 0;
+
+         if (bucketCounts is not null)
+         {
+            foreach (var bc in bucketCounts)
+            {
+               if (bc.Value > dominantCount)
+               {
+                  dominantCount = bc.Value;
+                  dominantBucket = bc.Key;
+               }
+            }
+         }
+
+         if (dominantBucket is not null
+            && dominantCount > _maxTrackedKeys / 2
+            && !string.Equals(dominantBucket, incomingBucket, StringComparison.Ordinal))
+         {
+            var isolatedEvictions = Math.Max(1, _maxTrackedKeys / 16);
+            var isolatedEvicted = 0;
+
+            foreach (var pair in _buckets)
+            {
+               if (string.Equals(pair.Key.Bucket, dominantBucket, StringComparison.Ordinal)
+                  && pair.Value.TryForceMarkRemoved()
+                  && _buckets.TryRemove(pair))
+               {
+                  isolatedEvicted++;
+
+                  if (isolatedEvicted >= isolatedEvictions)
+                  {
+                     break;
+                  }
+               }
+            }
+
+            if (_buckets.Count < _maxTrackedKeys)
+            {
+               Volatile.Write(ref _nextAllowedScanTicks, 0);
+               Volatile.Write(ref _saturatedDominantBucket, null);
+               return true;
+            }
+         }
+
+         var cooldownCap = nowTicks <= DateTimeOffset.MaxValue.UtcTicks - TimeSpan.TicksPerSecond
+            ? nowTicks + TimeSpan.TicksPerSecond
+            : DateTimeOffset.MaxValue.UtcTicks;
+
+         Volatile.Write(ref _nextAllowedScanTicks, Math.Min(earliestExpiryTicks, cooldownCap));
+         Volatile.Write(ref _saturatedDominantBucket, dominantBucket);
+         return false;
       }
    }
 }
