@@ -2,6 +2,7 @@ using Beskar.Pipelines.Auth;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
 using Beskar.Pipelines.Example.Core.Requests;
+using Beskar.Pipelines.Transports;
 
 namespace Beskar.Pipelines.Example.Core.Handlers;
 
@@ -30,10 +31,8 @@ public sealed class LoginHandler(ITokenAuthenticator authenticator, HmacAuthOpti
 
       var token = authenticator.IssueToken(principal);
 
-      if (context.Transport.TryGetFeature<ICookieTransport>(out var cookies))
-      {
-         cookies.SetCookie(authOptions.CookieName, token, CookieSpec.SecureSession(TimeSpan.FromHours(2)));
-      }
+      // DEMO ONLY: production login handlers should rely on HttpOnly cookies and avoid returning raw session tokens in JSON bodies.
+      context.WriteSessionToken(token, authOptions, secureCookie: true);
 
       return ValueTask.FromResult(PipelineResult<LoginResponse>.Ok(
          new LoginResponse(principal.UserId, principal.DisplayName, token, context.Language)));

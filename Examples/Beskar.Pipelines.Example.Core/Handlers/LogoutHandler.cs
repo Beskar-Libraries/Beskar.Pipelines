@@ -2,6 +2,7 @@ using Beskar.Pipelines.Auth;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
 using Beskar.Pipelines.Example.Core.Requests;
+using Beskar.Pipelines.Transports;
 
 namespace Beskar.Pipelines.Example.Core.Handlers;
 
@@ -13,12 +14,7 @@ public sealed class LogoutHandler(ITokenRevocationStore revocations, HmacAuthOpt
       PipelineContext context,
       CancellationToken ct)
    {
-      revocations.Revoke(context.Principal.TokenId, context.Principal.ExpiresAtUtc);
-
-      if (context.Transport.TryGetFeature<ICookieTransport>(out var cookies))
-      {
-         cookies.DeleteCookie(authOptions.CookieName);
-      }
+      context.ClearSessionToken(authOptions, revocations, secureCookie: true);
 
       return ValueTask.FromResult(PipelineUnit.Ok);
    }

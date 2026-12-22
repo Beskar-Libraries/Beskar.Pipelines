@@ -2,6 +2,7 @@ using Beskar.Pipelines.Auth;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
 using Beskar.Pipelines.Example.AspNetCore.Requests;
+using Beskar.Pipelines.Transports;
 
 namespace Beskar.Pipelines.Example.AspNetCore.Handlers;
 
@@ -30,12 +31,9 @@ public sealed class LoginHandler(ITokenAuthenticator authenticator, HmacAuthOpti
 
       var token = authenticator.IssueToken(principal);
 
-      // DEMO ONLY: secure: false allows plain http://127.0.0.1 loopback in --self-test.
-      // In production over HTTPS, always keep secure: true and avoid returning raw session tokens in JSON bodies when using HttpOnly cookies.
-      if (context.Transport.TryGetFeature<ICookieTransport>(out var cookies))
-      {
-         cookies.SetCookie(authOptions.CookieName, token, CookieSpec.SecureSession(TimeSpan.FromHours(2), secure: false));
-      }
+      // DEMO ONLY: secureCookie: false allows plain http://127.0.0.1 loopback in --self-test.
+      // In production over HTTPS, always keep secureCookie: true and avoid returning raw session tokens in JSON bodies when using HttpOnly cookies.
+      context.WriteSessionToken(token, authOptions, secureCookie: false);
 
       return ValueTask.FromResult(PipelineResult<LoginResponse>.Ok(
          new LoginResponse(principal.UserId, principal.DisplayName, token, context.Language)));

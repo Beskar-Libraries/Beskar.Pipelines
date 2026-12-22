@@ -25,15 +25,18 @@ using Beskar.Pipelines.Audit.DependencyInjection;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
 using Beskar.Pipelines.DependencyInjection;
+using Beskar.Pipelines.Example.FullStack;
 using Beskar.Pipelines.Example.FullStack.Requests;
 using Beskar.Pipelines.Example.FullStack.Serialization;
 using Beskar.Pipelines.FeatureFlags.DependencyInjection;
 using Beskar.Pipelines.Mqtt.Bridge;
 using Beskar.Pipelines.Mqtt.DependencyInjection;
+using Beskar.Pipelines.Mqtt.Options;
 using Beskar.Pipelines.Mqtt.Revocation;
 using Beskar.Pipelines.Mqtt.Server;
 using Beskar.Pipelines.Transports;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 Console.WriteLine("=== Beskar.Pipelines Full-Stack Cluster Example (Pipelines + FeatureFlags + Audit + MQTT v5.0) ===");
 Console.WriteLine();
@@ -65,8 +68,9 @@ try
    await clientA.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("node-a").WithProtocolVersion(MqttProtocolVersion.V50).Build());
    await clientB.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("node-b").WithProtocolVersion(MqttProtocolVersion.V50).Build());
    await rogueClient.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("rogue").WithProtocolVersion(MqttProtocolVersion.V50).Build());
+   var revocationsStoreB = new SignalingRevocationStore(TimeProvider.System);
    await using var nodeA = BuildNode(clientA, "node-a");
-   await using var nodeB = BuildNode(clientB, "node-b");
+   await using var nodeB = BuildNode(clientB, "node-b", revocationsStoreB);
 
    var flagStoreA = nodeA.GetRequiredService<IMutableFlagStore>();
    var auditSinkA = nodeA.GetRequiredService<InMemoryAuditSink>();
@@ -176,14 +180,7 @@ try
    Console.WriteLine();
    Console.WriteLine("[5] Node A revokes compromised token -> Node B rejects immediately & late-joining Node C auto-hydrates retained revocation:");
    await revocationsA.RevokeAndPublishAsync(principal.TokenId, principal.ExpiresAtUtc);
-
-   using (var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-   {
-      while (!revocationsB.IsRevoked(principal.TokenId) && !waitCts.IsCancellationRequested)
-      {
-         await Task.Delay(5, waitCts.Token);
-      }
-   }
+   await revocationsStoreB.WaitForRevokedAsync(principal.TokenId, TimeSpan.FromSeconds(5));
 
    await using (var scopeB = nodeB.CreateAsyncScope())
    {
@@ -192,18 +189,12 @@ try
       Console.WriteLine($"    Node B post-revocation : {rejectedOnB.Error.Kind} ({rejectedOnB.Error.Code})");
    }
 
+   var revocationsStoreC = new SignalingRevocationStore(TimeProvider.System);
    await clientC.ConnectAsync(new ConnectOptionsBuilder(endPoint).WithClientId("node-c-late").WithProtocolVersion(MqttProtocolVersion.V50).Build());
-   await using var nodeC = BuildNode(clientC, "node-c");
+   await using var nodeC = BuildNode(clientC, "node-c", revocationsStoreC);
    var revocationsC = nodeC.GetRequiredService<MqttTokenRevocationSync>();
    await revocationsC.StartAsync();
-
-   using (var hydrateCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-   {
-      while (!revocationsC.IsRevoked(principal.TokenId) && !hydrateCts.IsCancellationRequested)
-      {
-         await Task.Delay(5, hydrateCts.Token);
-      }
-   }
+   await revocationsStoreC.WaitForRevokedAsync(principal.TokenId, TimeSpan.FromSeconds(5));
 
    Console.WriteLine($"    Node C auto-hydrated   : IsRevoked('{principal.TokenId}') = {revocationsC.IsRevoked(principal.TokenId)}");
 
@@ -259,7 +250,7 @@ finally
    }
 }
 
-static ServiceProvider BuildNode(IMqttClient mqttClient, string nodeId)
+static ServiceProvider BuildNode(IMqttClient mqttClient, string nodeId, ITokenRevocationStore? customRevocationStore = null)
 {
    var services = new ServiceCollection();
 
@@ -289,6 +280,20 @@ static ServiceProvider BuildNode(IMqttClient mqttClient, string nodeId)
          mqtt.HmacSecret = mqttSecret;
       })
       .AddGeneratedPipelineHandlers();
+
+   if (customRevocationStore is not null)
+   {
+      var mqttOpts = new MqttPipelineOptions
+      {
+         NodeId = nodeId,
+         HmacSecret = mqttSecret
+      };
+
+      services.Replace(ServiceDescriptor.Singleton(sp =>
+         new MqttTokenRevocationSync(mqttClient, customRevocationStore, mqttOpts, sp.GetRequiredService<TimeProvider>())));
+      services.Replace(ServiceDescriptor.Singleton<ITokenRevocationStore>(sp =>
+         sp.GetRequiredService<MqttTokenRevocationSync>()));
+   }
 
    return services.BuildServiceProvider(new ServiceProviderOptions
    {
