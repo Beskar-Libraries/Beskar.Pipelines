@@ -11,7 +11,7 @@
 | `IStreamQuery<TItem>` | `IStreamQueryHandler<TQuery, TItem>` | `dispatcher.StreamAsync(query, transport, ct)` |
 | `IEvent` | `IEventHandler<TEvent>` (0..N handlers) | `dispatcher.PublishAsync` / `PublishParallelAsync` |
 
-* Mark stateless handlers (commands, queries, stream queries, and `IEventHandler<TEvent>`) with `[PipelineHandler(ServiceLifetime.Singleton)]` to inject them directly into compiled executors with zero per-call DI lookup (default is `Scoped`).
+* Mark stateless command/query handlers with `[PipelineHandler(ServiceLifetime.Singleton)]` to inject them directly into compiled executors with zero per-call DI lookup (default is `Scoped`). Marking stateless stream and `IEventHandler<TEvent>` handlers as `Singleton` avoids per-call handler allocation while resolving the shared singleton instance.
 * Nested calls to `dispatcher.SendAsync(innerRequest, context, ct)` automatically save and restore the outer `PipelineContext.RequestName` and all stage policy properties so inner dispatches never corrupt outer retries or auditing.
 
 > [!IMPORTANT]

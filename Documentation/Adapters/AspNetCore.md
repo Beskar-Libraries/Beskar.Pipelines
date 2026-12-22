@@ -32,7 +32,7 @@ app.MapGeneratedPipelineEndpoints(AppJsonContext.Default);
 
 | Enum | Value | Behavior |
 | :--- | :--- | :--- |
-| **`HttpBodyMode`** | `Auto` *(default)* | Uses `Json` for `POST`/`PUT`/`PATCH` (unless all members are bound from route/query/header/cookie/form) and `None` for `GET`/`DELETE`/`HEAD`. |
+| **`HttpBodyMode`** | `Auto` *(default)* | Uses `Form` when any `[FromFormParam]` is present; otherwise `Json` for `POST`/`PUT`/`PATCH` (unless all members are bound from route/query/header/cookie) and `None` for `GET`/`DELETE`/`HEAD`. |
 | **`HttpBodyMode`** | `None` | Never reads the request body; binds request properties/parameters from route, query, header, or cookie values. |
 | **`HttpBodyMode`** | `Json` | Deserializes the JSON body via source-generated `JsonSerializerContext`, then overlays any `[FromRouteParam]`/`[FromQueryParam]`/`[FromHeaderParam]`/`[FromCookieParam]` properties. |
 | **`HttpBodyMode`** | `Pipe` | Leaves `HttpContext.Request.BodyReader` untouched for zero-copy streaming via `IInputPipeTransport`. |
@@ -44,7 +44,7 @@ app.MapGeneratedPipelineEndpoints(AppJsonContext.Default);
 
 Parameters are only read from `HttpContext` when annotated (or inferred on property-based `GET`/`DELETE` requests), using `CultureInfo.InvariantCulture`:
 
-* **Supported types**: `string`, `bool`, `byte`, `short`, `int`, `long`, `float` (finite only), `double` (finite only), `decimal` (invariant without thousands separators), `char`, `Guid`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, defined enums, nullable variants, and any custom `ISpanParsable<T>` type (including `Beskar.Memory` `[TypeSafeId]` structs). Unsupported types or invalid binding combinations fail at compile time with **`BP0007`**.
+* **Supported types**: `string`, `bool`, `byte`, `short`, `int`, `long`, `float` (finite only), `double` (finite only), `decimal` (invariant without thousands separators), `char`, `Guid`, `DateTimeOffset` (offsetless ISO-8601 defaults to UTC), `DateOnly`, `TimeOnly`, `TimeSpan`, defined enums (including `[Flags]` combinations), nullable variants, and any concrete `ISpanParsable<T>` type (such as `IPAddress`, `IPNetwork`, or `Beskar.Memory` `[TypeSafeId]` structs). Unsupported types or invalid binding combinations fail at compile time with **`BP0007`**.
 * **Binding attributes**:
   * `[FromRouteParam("name")]` - route parameter (also supports route constraints such as `{id:int}` and `{**path}`)
   * `[FromQueryParam("name")]` - query string value
@@ -53,7 +53,7 @@ Parameters are only read from `HttpContext` when annotated (or inferred on prope
   * `[FromFormParam("name")]` - form field (`application/x-www-form-urlencoded` or `multipart/form-data`); automatically enables form reading and attaches uploaded files to `IFormTransport`
 
 > [!NOTE]
-> Parameter and body parsing errors (such as `http.invalid_body`, `http.json_required`, `http.missing_param`, `http.invalid_param`) return a `400 Bad Request` JSON `PipelineErrorResponse` directly from `PipelineHttpBindingHelper` before pipeline stage execution (these wire-level binding messages are fixed English strings rather than localized stage errors).
+> Parameter and body parsing errors (such as `http.invalid_parameter`, `http.json_required`, `http.body_required`, `http.invalid_json`, `http.invalid_body`, `http.form_required`, `http.invalid_form`) return a `400 Bad Request` JSON `PipelineErrorResponse` directly from `PipelineHttpBindingHelper` before pipeline stage execution (these wire-level binding messages are fixed English strings rather than localized stage errors).
 
 ## Form Data & Multipart Uploads
 

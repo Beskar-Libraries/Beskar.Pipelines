@@ -23,7 +23,7 @@ services
 ```
 
 * **Token extraction order**: `AuthorizationHeaderName` (`Authorization: Bearer <token>`) metadata first, then `ICookieTransport` (`CookieName`), then `FallbackTokenMetadataKey` (`X-Session-Token`).
-* **Wait-free verified-token cache**: Sharded span-keyed cache (`132 ns / 0 B` vs `526 ns` cold HMAC-SHA256). Always re-checks expiration and `ITokenRevocationStore.IsRevoked(tokenId)` on every hit; pre-populated `PipelineContext.Principal` instances are also re-checked for expiry and revocation during authorization.
+* **Lock-striped verified-token cache**: 16-shard span-keyed cache (`132 ns / 0 B` vs `526 ns` cold HMAC-SHA256). Always re-checks expiration and `ITokenRevocationStore.IsRevoked(tokenId)` on every hit; both custom `ITokenAuthenticator` results and pre-populated `PipelineContext.Principal` instances are checked for expiry and revocation during authorization.
 * **Key rotation & domain separation**: Newly issued tokens use the primary key; verification evaluates all configured keys without early-return timing leakage. Configure `Issuer`, `Audience`, and optional `MinIssuedAtUtc` for cross-service isolation and emergency bulk invalidation.
 
 ## `HmacAuthOptions` Reference
