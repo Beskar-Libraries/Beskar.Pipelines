@@ -3,6 +3,7 @@ using Beskar.FeatureFlags.Contracts.Enums;
 using Beskar.FeatureFlags.Contracts.Interfaces;
 using Beskar.FeatureFlags.Contracts.Models;
 using Beskar.Pipelines.Contracts.Attributes;
+using Beskar.Pipelines.Contracts.Enums;
 using Beskar.Pipelines.Contracts.Interfaces;
 using Beskar.Pipelines.Contracts.Models;
 using Beskar.Pipelines.FeatureFlags.Attributes;
@@ -166,7 +167,9 @@ public sealed class FeatureGateStage<TRequest, TResponse> : IPipelineStage<TRequ
 
          int? retryAfter = attr.HasCustomRetryAfter
             ? (attr.RetryAfterSeconds > 0 ? attr.RetryAfterSeconds : null)
-            : (options.DefaultRetryAfterSeconds is > 0 ? options.DefaultRetryAfterSeconds : null);
+            : (options.DefaultRetryAfterSeconds is > 0 && kind is PipelineErrorKind.Unavailable or PipelineErrorKind.RateLimited
+               ? options.DefaultRetryAfterSeconds
+               : null);
 
          resolved[i] = new ResolvedFeatureGate(attr.FlagKey, attr.Order, attr.DefaultValue, code, kind, retryAfter);
       }

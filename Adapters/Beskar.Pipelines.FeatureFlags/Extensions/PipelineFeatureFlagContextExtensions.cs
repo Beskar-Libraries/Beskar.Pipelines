@@ -32,8 +32,8 @@ public static class PipelineFeatureFlagContextExtensions
                ? context.CorrelationId
                : null);
 
-         var env = options?.Environment;
-         var region = options?.Region;
+         var env = string.IsNullOrEmpty(options?.Environment) ? null : options.Environment;
+         var region = string.IsNullOrEmpty(options?.Region) ? null : options.Region;
          string? appVersion = null;
 
          if (options is not null

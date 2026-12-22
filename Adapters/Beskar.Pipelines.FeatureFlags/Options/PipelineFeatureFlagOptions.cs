@@ -30,9 +30,7 @@ public sealed class PipelineFeatureFlagOptions
    /// </summary>
    public string? AppVersionHeaderName { get; set; }
 
-   /// <summary>
-   /// Whether anonymous requests may fall back to <see cref="PipelineContext.CorrelationId"/> as <see cref="FlagContext.SessionId"/> (defaults to <see langword="false"/> to prevent client-controlled <c>X-Correlation-Id</c> rollout brute-forcing).
-   /// </summary>
+   /// <summary>Whether anonymous requests may fall back to <see cref="PipelineContext.CorrelationId"/> as <see cref="FlagContext.SessionId"/> (defaults to <see langword="false"/> to prevent client-controlled <c>X-Correlation-Id</c> rollout brute-forcing).</summary>
    public bool UseCorrelationIdAsAnonymousSessionId { get; set; }
 
    /// <summary>Default localized error code returned when a gate evaluates to <see langword="false"/> (defaults to <c>feature.disabled</c>).</summary>

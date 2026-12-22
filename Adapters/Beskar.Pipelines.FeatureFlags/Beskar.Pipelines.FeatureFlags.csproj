@@ -10,11 +10,10 @@
 
    <ItemGroup>
       <ProjectReference Include="..\..\Core\Beskar.Pipelines.Contracts\Beskar.Pipelines.Contracts.csproj" />
-      <ProjectReference Include="..\..\Core\Beskar.Pipelines\Beskar.Pipelines.csproj" />
+      <ProjectReference Include="..\..\Core\Beskar.Pipelines\Beskar.Pipelines.csproj" PrivateAssets="none" />
    </ItemGroup>
 
    <ItemGroup>
-      <PackageReference Include="Beskar.FeatureFlags" />
       <PackageReference Include="Beskar.FeatureFlags.Contracts" />
    </ItemGroup>
 
